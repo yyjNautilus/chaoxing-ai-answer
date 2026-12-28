@@ -1,0 +1,16 @@
+# 备份与中间产物（本地保留，不进仓库）
+老版/*
+!老版/20261118_1627_源1.0.16_篡改猴脚本_改前备份.txt
+_build/node_modules/
+_build/_debug/
+_build/_tmp*
+_build/_v1*_handmade.user.js
+_build/backup_*/
+_build/package-lock.json
+
+# 杂项
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
