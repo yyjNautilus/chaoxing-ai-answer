@@ -516,6 +516,14 @@ text = update_module_patch.apply(text)
 import bailian_models_patch
 text = bailian_models_patch.apply(text)
 
+# ---- v1.3.4：DeepSeek 官方改用现行模型名（deepseek-flash / deepseek-v4-pro）+ 思考模式开关 ----
+import deepseek_models_patch
+text = deepseek_models_patch.apply(text)
+
+# ---- v1.3.4：仓库转公开，头部接上 raw 的 @updateURL / @downloadURL（篡改猴也能自己查更新了） ----
+import public_repo_patch
+text = public_repo_patch.apply(text)
+
 with io.open(OUT, "w", encoding="utf-8", newline="\n") as f:
     f.write(text)
 

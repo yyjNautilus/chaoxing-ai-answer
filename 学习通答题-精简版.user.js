@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🎓 学习通 AI 答题 · 精简版（只答题）
 // @namespace    https://lcs.local/cx-ans-only
-// @version      1.3.3
+// @version      1.3.4
 // @description  支持多家 OpenAI 兼容平台：DeepSeek / 通义千问（百炼）/ Kimi / 智谱 GLM / 豆包方舟 / 混元 / 千帆 / MiniMax / 硅基流动 / OpenAI / OpenRouter / Groq / 自定义中转，模型名可手填。只保留答题：看到题目就答 → 答完提交 → 题目页还有「下一页」就先翻页继续答，最后一页才提交。答题策略与原版一致（DeepSeek 双模型校验、置信度阈值、拟人节奏、字体解密、本地答案缓存）。已移除视频播放、视频弹题、章节任务点、自动下一节、文档滚动、多任务点队列、跳过清单等全部非答题功能；可与 OCS 网课助手并存：视频与章节翻页交给它，题目页内翻页与提交交给本脚本。
 // @author       Little Code Sauce
 // @license      MIT
@@ -18,6 +18,8 @@
 // @grant        unsafeWindow
 // @connect      api.deepseek.com
 // @connect      *
+// @updateURL    https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/%E5%AD%A6%E4%B9%A0%E9%80%9A%E7%AD%94%E9%A2%98-%E7%AE%80%E7%AE%80%E7%89%88.user.js
+// @downloadURL  https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/%E5%AD%A6%E4%B9%A0%E9%80%9A%E7%AD%94%E9%A2%98-%E7%AE%80%E7%AE%80%E7%89%88.user.js
 // @run-at       document-start
 // ==/UserScript==
 
@@ -43,7 +45,7 @@
    * 0. 基础工具
    * ==================================================================== */
   // 版本号单一来源：优先用篡改猴元数据里的 @version，取不到才用兜底常量
-  const FALLBACK_VERSION = '1.3.3';
+  const FALLBACK_VERSION = '1.3.4';
   const VERSION = (() => {
     try {
       if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
@@ -118,10 +120,11 @@
     // ---- 接口 ----
     apiKey: '',
     provider: 'deepseek',   // v1.3.0：平台预设 id，切平台自动填地址 / 模型候选
-    baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-flash',
     temperature: 0,
     jsonMode: 'auto',       // v1.3.0：auto=按平台/模型判断是否发 response_format，on=强制，off=不发
+    dsThink: 'off',         // v1.3.4：DeepSeek 官方思考模式 off=非思考（省时省钱）/ on / default=官方默认
     // ---- v1.3.1 多通道（A 主 + B/C 并行投票）----
     multiChannel: false,     // 打开后 B/C 各用各的平台/Key/模型，答案取多数
     bProvider: '', bBaseUrl: '', bApiKey: '', bModel: '',
@@ -144,7 +147,7 @@
     // ---- 答题策略（与原版完全一致，不做改动）----
     dualCheck: true,         // 双模型校验：两边都答且不同才留空
     dualConflictFill: true,  // v1.2.5：冲突时按主模型答案填入（关掉 = 回旧行为，冲突一律留空）
-    verifyModel: 'deepseek-reasoner',
+    verifyModel: '',         // v1.3.4：官方两个模型底层已是同一个 V4.1-Flash，同源查重没意义
     confThreshold: 0.55,     // 低于该置信度 → 最多重答 5 次取众数（平票用主模型首轮答案）
     humanPacing: true,       // 拟人节奏：题间 / 批间随机停顿
     blockSubmitOnUnknown: true, // 有题解析失败（选项/题干读不到）时不自动提交，避免空着交卷
@@ -160,11 +163,11 @@
    * 自建代理都走「自定义」）。apiKey 不跟着平台存：换平台要重新贴该平台的 Key。
    * ==================================================================== */
   const PROVIDERS = [
-    { id: 'deepseek', label: 'DeepSeek 官方',
-      base: 'https://api.deepseek.com/v1',
-      models: ['deepseek-chat', 'deepseek-reasoner'],
-      verify: 'deepseek-reasoner',
-      note: '官方直连，默认配置就是它；chat 快、reasoner 慢但推理稳。' },
+    { id: 'deepseek', label: 'DeepSeek 官方（deepseek-flash / v4-pro）',
+      base: 'https://api.deepseek.com',
+      models: ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-flash'],
+      verify: '',
+      note: '官方现行名：deepseek-flash（V4.1-Flash-1214，快且便宜）与 deepseek-v4-pro（V4-Pro-0813，现已路由到 V4.1-Flash）。老名 deepseek-chat / deepseek-reasoner 已弃用，别再填；想要跨家查重用「多通道」配百炼的 deepseek / kimi / glm。' },
 
     { id: 'bailian', label: '阿里云百炼（通义千问 / 含 deepseek·kimi·glm）',
       base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
@@ -347,8 +350,12 @@
     if (!PROVIDER_BY_ID[cfg.provider]) cfg.provider = DEFAULTS.provider;
     if (cfg.jsonMode !== 'on' && cfg.jsonMode !== 'off' && cfg.jsonMode !== 'auto') cfg.jsonMode = DEFAULTS.jsonMode;
     if (typeof cfg.baseUrl !== 'string' || !cfg.baseUrl.trim()) cfg.baseUrl = DEFAULTS.baseUrl;
+    // v1.3.4：把已弃用的老模型名迁移掉（deepseek-chat / deepseek-reasoner 于 2026-07-24 停用）
+    const legacyDs = { 'deepseek-chat': 'deepseek-flash', 'deepseek-reasoner': 'deepseek-v4-pro' };
     cfg.model = String(cfg.model || DEFAULTS.model).trim();
+    if (legacyDs[cfg.model]) cfg.model = legacyDs[cfg.model];
     cfg.verifyModel = String(cfg.verifyModel == null ? '' : cfg.verifyModel).trim();
+    if (legacyDs[cfg.verifyModel]) cfg.verifyModel = '';   // 校验模型是老名字：清掉，别每批都报 400
     return cfg;
   }
   function gmGet(key, def) {
@@ -530,7 +537,7 @@
     const key0 = String(o.apiKeyOverride || CFG.apiKey || '').trim();
     if (!key0) throw new Error('未配置 API Key（设置页填写，当前平台：' + providerLabel(CFG.provider) + '）');
     const base = String(o.baseUrlOverride || CFG.baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, '');
-    const model = o.modelOverride || CFG.model || 'deepseek-chat';
+    const model = o.modelOverride || CFG.model || 'deepseek-flash';
     const body = {
       model: model,
       messages: messages,
@@ -549,6 +556,14 @@
     if (o.json && allowJsonMode(model)) {
       body.response_format = { type: 'json_object' };
     }
+    // v1.3.4：DeepSeek 官方 V4.x 默认开思考模式，答题用非思考更省更快（只对官方地址生效）
+    try {
+      const baseNow = String(o.baseUrlOverride || CFG.baseUrl || '');
+      const dsOfficial = /(^|\.)api\.deepseek\.com/.test(baseNow) || CFG.provider === 'deepseek';
+      if (dsOfficial && /^deepseek-/i.test(model) && CFG.dsThink !== 'default') {
+        body.thinking = { type: CFG.dsThink === 'on' ? 'enabled' : 'disabled' };
+      }
+    } catch (e) { /* ignore */ }
 
     const res = await gmRequest({
       method: 'POST',
@@ -4522,7 +4537,7 @@
       }
     } else if (CFG.dualCheck) {
       const vm = String(CFG.verifyModel || '').trim();
-      const primaryModel = CFG.model || 'deepseek-chat';
+      const primaryModel = CFG.model || 'deepseek-flash';
       if (vm && vm !== primaryModel) {
         let verifyMap = null;
         try {
@@ -5528,9 +5543,10 @@
     { k: 'baseUrl', label: '接口地址（可手改，中转站填自己的）', type: 'text', ph: 'https://api.deepseek.com/v1' },
     { k: 'model', label: '主模型（可手填，点输入框看候选）', type: 'model', ph: 'deepseek-chat' },
     { k: 'jsonMode', label: 'JSON 模式（auto=按平台判断）', type: 'select', options: ['auto', 'on', 'off'] },
+    { k: 'dsThink', label: 'DeepSeek 思考模式（off=非思考，答题更省更快）', type: 'select', options: ['off', 'on', 'default'] },
     { k: 'autoUpdate', label: '启动后检查更新（一天一次）', type: 'switch' },
     { k: 'updateRepo', label: '更新仓库（用户名/仓库名）', type: 'text', ph: 'yyjNautilus/chaoxing-ai-answer' },
-    { k: 'ghToken', label: 'GitHub 只读令牌（私有库才要，contents:read 即可）', type: 'password', ph: 'github_pat_xxxxxxxx' },
+    { k: 'ghToken', label: 'GitHub 只读令牌（仓库已公开，留空即可；私有库才需要 contents:read）', type: 'password', ph: '公开库留空' },
     { k: 'dualCheck', label: '双模型校验（只留空冲突题）', type: 'switch' },
     { k: 'dualConflictFill', label: '冲突时按主模型答案填入（关掉=冲突留空）', type: 'switch' },
     { k: 'verifyModel', label: '校验模型（清空=只问主模型一次，不再双模型校验）', type: 'model', ph: 'deepseek-reasoner' },

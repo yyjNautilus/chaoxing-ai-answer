@@ -93,7 +93,7 @@ async function caseConflict() {
   const URL_ = 'https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1';
   const mkXhr = (w) => (o) => {
     const model = JSON.parse(o.data).model;
-    const pick = /reasoner/.test(model) ? 'A' : 'B';
+    const pick = /reasoner|v4-pro/.test(model) ? 'A' : 'B';
     const content = JSON.stringify({ answers: [{ id: 0, answer: [pick], confidence: 0.95 }] });
     setTimeout(() => o.onload({
       status: 200, responseText: JSON.stringify({ choices: [{ message: { content } }] }),
@@ -101,7 +101,8 @@ async function caseConflict() {
   };
 
   // ① 默认（dualConflictFill=true）：主模型答 B、校验模型答 A → 冲突后按主模型填 B
-  const { w } = buildDom(Q, URL_);
+  //    v1.3.4 起 DEFAULTS.verifyModel 为空，这里显式给一个不同的模型名，才测得到"冲突"
+  const { w } = buildDom(Q, URL_, { verifyModel: 'deepseek-v4-pro' });
   w.GM_xmlhttpRequest = mkXhr(w);
   w.eval(SCRIPT);
   await wait(9000);
@@ -109,7 +110,7 @@ async function caseConflict() {
   const filledB = !!inputs[1] && inputs[1].checked;
 
   // ② 关掉开关：冲突一律留空，且不提交（旧行为，保留给想严格留空的人）
-  const { w: w2 } = buildDom(Q, URL_, { dualConflictFill: false });
+  const { w: w2 } = buildDom(Q, URL_, { dualConflictFill: false, verifyModel: 'deepseek-v4-pro' });
   w2.GM_xmlhttpRequest = mkXhr(w2);
   w2.eval(SCRIPT);
   watch(w2, '#submitBtn', '__nSubmit');
@@ -125,7 +126,9 @@ async function caseBackoff() {
     <div class="before-after"><label><input type="radio" name="a1"><span class="fl after">A. &#x5BF9;</span></label></div>
     <div class="before-after"><label><input type="radio" name="a1"><span class="fl after">B. &#x9519;</span></label></div>
   </div><button id="submitBtn">提交</button>`;
-  const { w } = buildDom(Q, 'https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1');
+  // 显式给个校验模型：本用例要测的就是"主+校两路都没答出来"时的退避节奏
+  const { w } = buildDom(Q, 'https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1',
+    { verifyModel: 'deepseek-v4-pro' });
   let calls = 0;
   // 模型永远答不出来（空 answers）→ 每题每轮都是「主模型没答」
   w.GM_xmlhttpRequest = (o) => {
@@ -311,7 +314,7 @@ async function caseMultiChannel() {
   const URL_ = 'https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1';
   const mkXhr = (w) => (o) => {
     const model = JSON.parse(o.data).model;
-    const pick = model === 'deepseek-chat' ? 'A' : 'B';
+    const pick = model === 'deepseek-flash' ? 'A' : 'B';
     const content = JSON.stringify({ answers: [{ id: 0, answer: [pick], confidence: 0.95 }] });
     setTimeout(() => o.onload({
       status: 200, responseText: JSON.stringify({ choices: [{ message: { content } }] }),
@@ -340,6 +343,41 @@ async function caseMultiChannel() {
   return { byMajority, singleOnly };
 }
 
+// 用例13：DeepSeek 思考模式（v1.3.4）—— 默认 off 要发 thinking:disabled；default 时一个字段都不发
+async function caseDeepSeekThinking() {
+  const Q = `<div class="TiMu"><div class="fontLabel">1.（单选题）2+2=？</div>
+    <div class="before-after"><label><input type="radio" name="a1"><span class="fl after">A. 3</span></label></div>
+    <div class="before-after"><label><input type="radio" name="a1"><span class="fl after">B. 4</span></label></div>
+  </div><button id="submitBtn">提交</button>`;
+  const URL_ = 'https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1';
+  // 只记第一个请求体，然后立刻回一份正常答案，免得进重试
+  const mkXhr = (bag) => (o) => {
+    if (!bag.body) bag.body = JSON.parse(o.data);
+    const content = JSON.stringify({ answers: [{ id: 0, answer: ['B'], confidence: 0.95 }] });
+    setTimeout(() => o.onload({
+      status: 200, responseText: JSON.stringify({ choices: [{ message: { content } }] }),
+    }), 25);
+  };
+
+  const bagA = {};
+  const { w } = buildDom(Q, URL_, {}); // 默认配置：provider=deepseek、model=deepseek-flash、dsThink=off
+  w.GM_xmlhttpRequest = mkXhr(bagA);
+  w.eval(SCRIPT);
+  await wait(9000);
+
+  const bagB = {};
+  const { w: w2 } = buildDom(Q, URL_, { dsThink: 'default' });
+  w2.GM_xmlhttpRequest = mkXhr(bagB);
+  w2.eval(SCRIPT);
+  await wait(9000);
+
+  return {
+    model: bagA.body ? bagA.body.model : null,
+    offType: bagA.body && bagA.body.thinking ? bagA.body.thinking.type : null,
+    defaultHasField: !!(bagB.body && ('thinking' in bagB.body)),
+  };
+}
+
 (async () => {
   const a = await caseSubmit();
   const b = await caseNextPage();
@@ -353,6 +391,7 @@ async function caseMultiChannel() {
   const j = await caseFontRefresh();
   const k = await caseChildQuestions();
   const l = await caseMultiChannel();
+  const m = await caseDeepSeekThinking();
   console.log('用例1（无下一页）：', JSON.stringify(a));
   console.log('用例2（有下一页）：', JSON.stringify(b));
   console.log('用例3（双模型冲突）：', JSON.stringify(c));
@@ -365,6 +404,7 @@ async function caseMultiChannel() {
   console.log('用例10（字体换新/占位）：', JSON.stringify(j));
   console.log('用例11（子页面题目上屏）：', JSON.stringify(k));
   console.log('用例12（多通道投票）：', JSON.stringify(l));
+  console.log('用例13（DeepSeek 思考模式）：', JSON.stringify(m));
   const ok1 = a.single && a.multi && a.submits >= 1 && a.state === 'submitted'
     // 握手标记必须三项都到位：页面 window 变量、DOM 属性（跨沙箱也能读到）
     && a.booted === true && a.bootAttr === '1';
@@ -390,7 +430,9 @@ async function caseMultiChannel() {
     && k.body.indexOf('子页面第 1 题') >= 0 && /2 题/.test(k.stQ);
   // 多通道：A 答 A、B/C 都答 B → 按多数填 B；关掉开关只认主模型 A
   const ok12 = l.byMajority === true && l.singleOnly === true;
-  const all = [ok1, ok2, ok3, ok4, ok5, ok6, ok7, ok8, ok9, ok10, ok11, ok12];
+  // 思考模式：默认发 thinking:disabled（省时省钱）；dsThink=default 时不带这个字段，走官方默认
+  const ok13 = m.model === 'deepseek-flash' && m.offType === 'disabled' && m.defaultHasField === false;
+  const all = [ok1, ok2, ok3, ok4, ok5, ok6, ok7, ok8, ok9, ok10, ok11, ok12, ok13];
   console.log(all.map((x, i) => `用例${i + 1} ` + (x ? 'PASS' : 'FAIL')).join(' | '));
   process.exit(all.every(Boolean) ? 0 : 1);
 })();
