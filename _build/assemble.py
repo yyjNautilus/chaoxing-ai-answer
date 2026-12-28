@@ -512,6 +512,10 @@ text = multi_channel_patch.apply(text)
 import update_module_patch
 text = update_module_patch.apply(text)
 
+# ---- v1.3.3：按账号实际开通的模型更新百炼候选列表 ----
+import bailian_models_patch
+text = bailian_models_patch.apply(text)
+
 with io.open(OUT, "w", encoding="utf-8", newline="\n") as f:
     f.write(text)
 

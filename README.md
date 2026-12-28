@@ -9,9 +9,9 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | **1.3.2** |
+| 版本 | **1.3.3** |
 | 文件 | `学习通答题-精简版.user.js` |
-| 规模 | 5848 行 / 约 1.4 MB（内嵌 20902 条字形指纹，不联网拉字体表） |
+| 规模 | 5854 行 / 约 1.4 MB（内嵌 20902 条字形指纹，不联网拉字体表） |
 | 自测 | `node --check` 通过；`_build/smoke_test.js` 12 个 jsdom 用例全 PASS |
 
 ## 功能
@@ -19,6 +19,7 @@
 - **答题**：单选 / 多选 / 判断 / 填空；题干加密字体本地解密（内嵌字形表，解不出的字用「□」占位，可读率 < 35% 的题不硬答）。
 - **答题策略**：双模型校验（主模型 + 校验模型）、冲突按主模型填、置信度低于阈值最多重答 5 轮取众数、拟人节奏、答案本地缓存。
 - **多平台接口（16 个预设）**：DeepSeek 官方、阿里云百炼（通义千问）、Kimi、智谱 GLM、硅基流动、火山方舟（豆包）、腾讯混元、百度千帆、MiniMax、阶跃星辰、OpenAI、OpenRouter、Groq、**本地 Ollama**、**本地 LM Studio**、自定义 / 中转站。选平台自动填地址与候选模型，模型名也可手填。
+  - 百炼的候选已按账号实际开通的模型列全（21 个）：qwen3.8-max / qwen3.8-27b / qwen4-max / qwen4-35b-a3b / qwen3.8-flash / qwen3.8-2.4t-a95b / deepseek-v4-pro-0813 / deepseek-v4.1-flash / deepseek-v4.1-flash-1214 / kimi-k3.1-pro / glm-5.4 / qwen3-vl-plus / qwen3.5-ocr / decision-model / gui-plus / tongyi-xiaomi-analysis-pro / tongyi-xiaomi-analysis-flash / qwen-flash-character / qwen-mt-plus / qwen-mt-flash / qwen-mt-lite。**一个 Key 就能调 deepseek / kimi / glm / qwen 四家**，双模型校验与多通道投票都够用。
 - **多通道投票（v1.3.1）**：开关打开后 A（主）+ B + C 三路并行答同一批题，按多数取答案；平票按「冲突时按主模型答案填入」的设置走。B/C 可用本地模型，Key 可留空。
 - **更新检查（v1.3.2）**：启动一天一次问本仓库有没有新版（私有库需在面板填只读令牌 `contents:read`），也可点「检查更新」手动查。
 - **与 OCS 协调**：页面 window 变量 `__CX_ANS_ONLY_BOOTED__`、DOM 属性 `data-cxa-booted`、状态 `data-cxa-state`（answering / answered / submitted / blocked / noquestions），配合协调版 OCS 的「把答题交给外部脚本」开关使用。

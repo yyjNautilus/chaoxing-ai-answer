@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🎓 学习通 AI 答题 · 精简版（只答题）
 // @namespace    https://lcs.local/cx-ans-only
-// @version      1.3.2
+// @version      1.3.3
 // @description  支持多家 OpenAI 兼容平台：DeepSeek / 通义千问（百炼）/ Kimi / 智谱 GLM / 豆包方舟 / 混元 / 千帆 / MiniMax / 硅基流动 / OpenAI / OpenRouter / Groq / 自定义中转，模型名可手填。只保留答题：看到题目就答 → 答完提交 → 题目页还有「下一页」就先翻页继续答，最后一页才提交。答题策略与原版一致（DeepSeek 双模型校验、置信度阈值、拟人节奏、字体解密、本地答案缓存）。已移除视频播放、视频弹题、章节任务点、自动下一节、文档滚动、多任务点队列、跳过清单等全部非答题功能；可与 OCS 网课助手并存：视频与章节翻页交给它，题目页内翻页与提交交给本脚本。
 // @author       Little Code Sauce
 // @license      MIT
@@ -43,7 +43,7 @@
    * 0. 基础工具
    * ==================================================================== */
   // 版本号单一来源：优先用篡改猴元数据里的 @version，取不到才用兜底常量
-  const FALLBACK_VERSION = '1.3.2';
+  const FALLBACK_VERSION = '1.3.3';
   const VERSION = (() => {
     try {
       if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
@@ -166,11 +166,17 @@
       verify: 'deepseek-reasoner',
       note: '官方直连，默认配置就是它；chat 快、reasoner 慢但推理稳。' },
 
-    { id: 'bailian', label: '阿里云百炼（通义千问）',
+    { id: 'bailian', label: '阿里云百炼（通义千问 / 含 deepseek·kimi·glm）',
       base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-      models: ['qwen-plus', 'qwen-max', 'qwen-turbo', 'qwen3-max', 'qwen-long', 'qwq-plus'],
-      verify: 'qwen-max',
-      note: '百炼的 OpenAI 兼容入口，Key 用 DashScope 的 sk- 开头 Key。' },
+      models: ['qwen3.8-max', 'qwen3.8-27b', 'qwen4-max', 'qwen4-35b-a3b', 'qwen3.8-flash',
+               'qwen3.8-2.4t-a95b',
+               'deepseek-v4-pro-0813', 'deepseek-v4.1-flash', 'deepseek-v4.1-flash-1214',
+               'kimi-k3.1-pro', 'glm-5.4',
+               'qwen3-vl-plus', 'qwen3.5-ocr', 'decision-model', 'gui-plus',
+               'tongyi-xiaomi-analysis-pro', 'tongyi-xiaomi-analysis-flash', 'qwen-flash-character',
+               'qwen-mt-plus', 'qwen-mt-flash', 'qwen-mt-lite'],
+      verify: 'deepseek-v4.1-flash',
+      note: '百炼一个 Key 就能调 qwen / deepseek / kimi / glm 四家，跨模型查重最省事。带 -mt- 的是翻译专用、qwen3.5-ocr 是 OCR、qwen3-vl-plus 是图文模型，答题通常用不上；候选可手改。' },
 
     { id: 'moonshot', label: 'Kimi 月之暗面',
       base: 'https://api.moonshot.cn/v1',
