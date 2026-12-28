@@ -19,8 +19,10 @@
 浏览器装好 Tampermonkey / 篡改猴后，直接点这个链接（raw，公开仓库免登录）：
 
 ```
-https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/学习通答题-精简版.user.js
+https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/%E5%AD%A6%E4%B9%A0%E9%80%9A%E7%AD%94%E9%A2%98-%E7%B2%BE%E7%AE%80%E7%89%88.user.js
 ```
+
+（文件名是中文，链接里那串 `%E5%AD%A6...` 就是 `学习通答题-精简版.user.js` 的百分号编码；直接点上面这行即可，别手动改编码，改错一个字节就 404。）
 
 脚本头部已带 `@updateURL` / `@downloadURL` 指向上面这个地址，所以**从 raw 链接装的那份会自动跟版本**（v1.3.4 起）。手动装的（复制粘贴）不会自动更新，可在面板里点「检查更新」。
 

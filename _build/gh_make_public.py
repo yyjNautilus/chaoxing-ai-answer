@@ -13,6 +13,7 @@ import io
 import json
 import os
 import sys
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, r"D:\my own special applications\PythonTools")
@@ -58,7 +59,8 @@ def main():
     info = _req(url, tok, method="PATCH", payload={"private": want_private})
     print("已更新：private=%s  html_url=%s  默认分支=%s"
           % (info.get("private"), info.get("html_url"), info.get("default_branch")))
-    raw = "https://raw.githubusercontent.com/%s/%s/main/%%E5%%AD%%A6%%E4%%B9%%A0%%E9%%80%%9A%%E7%%AD%%94%%E9%%A2%%98-%%E7%%AE%%80%%E7%%AE%%80%%E7%%89%%88.user.js" % (OWNER, REPO)
+    raw = ("https://raw.githubusercontent.com/%s/%s/main/"
+           % (OWNER, REPO)) + urllib.parse.quote("学习通答题-精简版.user.js")
     print("raw 下载地址（公开后免登录）：\n  " + raw)
 
 

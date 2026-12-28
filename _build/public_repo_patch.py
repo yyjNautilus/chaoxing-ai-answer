@@ -8,8 +8,10 @@
 apply(text) 幂等。
 """
 
+from urllib.parse import quote
+
 RAW = ("https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/"
-       "%E5%AD%A6%E4%B9%A0%E9%80%9A%E7%AD%94%E9%A2%98-%E7%AE%80%E7%AE%80%E7%89%88.user.js")
+       + quote("学习通答题-精简版.user.js"))
 
 HEADER_OLD = """// @run-at       document-start
 // ==/UserScript=="""

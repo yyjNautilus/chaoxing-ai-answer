@@ -18,8 +18,8 @@
 // @grant        unsafeWindow
 // @connect      api.deepseek.com
 // @connect      *
-// @updateURL    https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/%E5%AD%A6%E4%B9%A0%E9%80%9A%E7%AD%94%E9%A2%98-%E7%AE%80%E7%AE%80%E7%89%88.user.js
-// @downloadURL  https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/%E5%AD%A6%E4%B9%A0%E9%80%9A%E7%AD%94%E9%A2%98-%E7%AE%80%E7%AE%80%E7%89%88.user.js
+// @updateURL    https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/%E5%AD%A6%E4%B9%A0%E9%80%9A%E7%AD%94%E9%A2%98-%E7%B2%BE%E7%AE%80%E7%89%88.user.js
+// @downloadURL  https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/%E5%AD%A6%E4%B9%A0%E9%80%9A%E7%AD%94%E9%A2%98-%E7%B2%BE%E7%AE%80%E7%89%88.user.js
 // @run-at       document-start
 // ==/UserScript==
 
