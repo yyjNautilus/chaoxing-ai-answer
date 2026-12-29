@@ -524,6 +524,10 @@ text = deepseek_models_patch.apply(text)
 import public_repo_patch
 text = public_repo_patch.apply(text)
 
+# ---- v1.4.0：设置第二页重构（单/双/三通道、按平台 Key 保险库、每通道独立测试、折叠分组） ----
+import ui_v140_patch
+text = ui_v140_patch.apply(text)
+
 with io.open(OUT, "w", encoding="utf-8", newline="\n") as f:
     f.write(text)
 

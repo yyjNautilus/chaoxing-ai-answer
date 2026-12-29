@@ -378,6 +378,78 @@ async function caseDeepSeekThinking() {
   };
 }
 
+// 用例14：v1.4.0 设置页 —— 通道模式按需展开、Key 按平台保险库切换/掩码、测试隔离
+async function caseSettingsUI() {
+  const Q = `<div class="TiMu"><div class="fontLabel">1.（单选题）2+2=？</div>
+    <div class="before-after"><label><input type="radio" name="a1"><span class="fl after">A. 3</span></label></div>
+    <div class="before-after"><label><input type="radio" name="a1"><span class="fl after">B. 4</span></label></div>
+  </div>`;
+  const URL_ = 'https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=1';
+  const { w } = buildDom(Q, URL_, {
+    channelMode: '1',
+    provider: 'deepseek', model: 'deepseek-flash', apiKey: 'sk-deepseek-abcdef123456',
+    bProvider: 'moonshot', bModel: 'kimi-latest', bBaseUrl: 'https://api.moonshot.cn/v1',
+    bApiKey: 'sk-moonshot-bbbb1234567890',
+  });
+  w.eval(SCRIPT);
+  await wait(3500);
+
+  const host = w.document.getElementById('cxa-host');
+  if (!host || !host.shadowRoot) return { boot: 'NO_SHADOW' };
+  const sr = host.shadowRoot;
+  const $ = (s) => sr.querySelector(s);
+  const $$ = (s) => Array.from(sr.querySelectorAll(s));
+  $('[data-tab="cfg"]').click();
+  await wait(100);
+
+  // ① 默认单通道：B/C 卡片隐藏，A 显示
+  const hidden1 = { b: $('[data-chcard="b"]').hidden, c: $('[data-chcard="c"]').hidden, a: !$('[data-chcard="a"]').hidden };
+
+  // ② 切到双通道：B 显示、C 仍隐藏；再切三通道：全显示
+  $('[data-act="mode"][data-mode="2"]').click();
+  const mode2 = { b: !$('[data-chcard="b"]').hidden, c: $('[data-chcard="c"]').hidden };
+  $('[data-act="mode"][data-mode="3"]').click();
+  const mode3 = { a: !$('[data-chcard="a"]').hidden, b: !$('[data-chcard="b"]').hidden, c: !$('[data-chcard="c"]').hidden };
+
+  // ③ A 的 Key 已迁移进保险库且以掩码显示，真实 Key 不进 HTML
+  const aCardText = $('[data-chcard="a"]').textContent;
+  const maskedA = /sk-\*+3456/.test(aCardText) && !sr.innerHTML.includes('sk-deepseek-abcdef123456');
+
+  // ④ 切到百炼：输入框为空、没有 deepseek 的掩码；切回 deepseek：掩码还在（按平台独立保存）
+  const prov = $('select[data-k="provider"]');
+  prov.value = 'bailian';
+  prov.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait(50);
+  const bailianEmpty = $('[data-keyinput="a"]').value === '' &&
+    !/sk-\*+3456/.test($('[data-chcard="a"]').textContent);
+
+  const prov2 = $('select[data-k="provider"]');
+  prov2.value = 'deepseek';
+  prov2.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait(50);
+  const backMask = /sk-\*+3456/.test($('[data-chcard="a"]').textContent) &&
+    $('[data-keyinput="a"]').value === '';
+
+  const stored = JSON.parse(w.GM_getValue('lcs_cx_cfg_v1', '{}'));
+  const vault = stored.keyVault || {};
+  const vaultOk = vault.deepseek === 'sk-deepseek-abcdef123456' &&
+    vault.moonshot === 'sk-moonshot-bbbb1234567890' &&
+    stored.channelMode === '3' && stored.multiChannel === true;
+
+  // ⑤ 测试隔离：所有请求回 401；只点 A 的测试，A 报错，B 结果区保持空白，B 的 Key 不变
+  w.GM_xmlhttpRequest = (o) => {
+    setTimeout(() => o.onload({ status: 401, responseText: JSON.stringify({ error: { message: 'bad key' } }) }), 20);
+  };
+  $('[data-act="test"][data-ch="a"]').click();
+  await wait(900);
+  const aErr = /Key 无效|401/.test($('[data-testres="a"]').textContent);
+  const bUntouched = $('[data-testres="b"]').textContent === '';
+  const stored2 = JSON.parse(w.GM_getValue('lcs_cx_cfg_v1', '{}'));
+  const bKeyKept = (stored2.keyVault || {}).moonshot === 'sk-moonshot-bbbb1234567890';
+
+  return { hidden1, mode2, mode3, maskedA, bailianEmpty, backMask, vaultOk, aErr, bUntouched, bKeyKept };
+}
+
 (async () => {
   const a = await caseSubmit();
   const b = await caseNextPage();
@@ -392,6 +464,7 @@ async function caseDeepSeekThinking() {
   const k = await caseChildQuestions();
   const l = await caseMultiChannel();
   const m = await caseDeepSeekThinking();
+  const n = await caseSettingsUI();
   console.log('用例1（无下一页）：', JSON.stringify(a));
   console.log('用例2（有下一页）：', JSON.stringify(b));
   console.log('用例3（双模型冲突）：', JSON.stringify(c));
@@ -405,6 +478,7 @@ async function caseDeepSeekThinking() {
   console.log('用例11（子页面题目上屏）：', JSON.stringify(k));
   console.log('用例12（多通道投票）：', JSON.stringify(l));
   console.log('用例13（DeepSeek 思考模式）：', JSON.stringify(m));
+  console.log('用例14（设置页通道/Key保险库/测试隔离）：', JSON.stringify(n));
   const ok1 = a.single && a.multi && a.submits >= 1 && a.state === 'submitted'
     // 握手标记必须三项都到位：页面 window 变量、DOM 属性（跨沙箱也能读到）
     && a.booted === true && a.bootAttr === '1';
@@ -432,7 +506,13 @@ async function caseDeepSeekThinking() {
   const ok12 = l.byMajority === true && l.singleOnly === true;
   // 思考模式：默认发 thinking:disabled（省时省钱）；dsThink=default 时不带这个字段，走官方默认
   const ok13 = m.model === 'deepseek-flash' && m.offType === 'disabled' && m.defaultHasField === false;
-  const all = [ok1, ok2, ok3, ok4, ok5, ok6, ok7, ok8, ok9, ok10, ok11, ok12, ok13];
+  // 设置页：默认只显 A；2=A+B；3=全显；掩码/切平台隔离/保险库落盘；A 测试 401 不影响 B
+  const ok14 = n.hidden1 && n.hidden1.a === true && n.hidden1.b === true && n.hidden1.c === true
+    && n.mode2.b === true && n.mode2.c === true
+    && n.mode3.a === true && n.mode3.b === true && n.mode3.c === true
+    && n.maskedA === true && n.bailianEmpty === true && n.backMask === true && n.vaultOk === true
+    && n.aErr === true && n.bUntouched === true && n.bKeyKept === true;
+  const all = [ok1, ok2, ok3, ok4, ok5, ok6, ok7, ok8, ok9, ok10, ok11, ok12, ok13, ok14];
   console.log(all.map((x, i) => `用例${i + 1} ` + (x ? 'PASS' : 'FAIL')).join(' | '));
   process.exit(all.every(Boolean) ? 0 : 1);
 })();
