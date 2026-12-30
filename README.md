@@ -80,6 +80,10 @@ https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/%E5%AD%A6%
 
 2026-12-30 实测（本机网络）：`jsDelivr` 整份 1.37 MB 0.7 s；`ghproxy.net` 206 支持分段、探测 2.4 s；`gh-proxy.com` 有 CDN 缓存（可能暂给旧版）；直连 raw 11 s 且分段会 `Connection reset`。
 
+> **发版后如需 jsDelivr 立刻给最新版**，访问一次清缓存接口（返回 `"status":"finished"` 即生效，秒级）：
+> `https://purge.jsdelivr.net/gh/yyjNautilus/chaoxing-ai-answer@main/<URL 编码后的文件名>`
+> 不清也能自己过期，但会滞后；ghproxy.net / raw 没有这层缓存。
+
 ## 安装（手动方式）
 
 1. 浏览器装 Tampermonkey / 篡改猴。
