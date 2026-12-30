@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🎓 学习通 AI 答题 · 精简版（只答题）
 // @namespace    https://lcs.local/cx-ans-only
-// @version      1.4.6
+// @version      1.4.7
 // @description  支持多家 OpenAI 兼容平台：DeepSeek / 通义千问（百炼）/ Kimi / 智谱 GLM / 豆包方舟 / 混元 / 千帆 / MiniMax / 硅基流动 / OpenAI / OpenRouter / Groq / 自定义中转，模型名可手填。只保留答题：看到题目就答 → 答完提交 → 题目页还有「下一页」就先翻页继续答，最后一页才提交。答题策略与原版一致（DeepSeek 双模型校验、置信度阈值、拟人节奏、字体解密、本地答案缓存）。已移除视频播放、视频弹题、章节任务点、自动下一节、文档滚动、多任务点队列、跳过清单等全部非答题功能；可与 OCS 网课助手并存：视频与章节翻页交给它，题目页内翻页与提交交给本脚本。
 // @author       yyjNautilus
 // @copyright    2026 yyjNautilus
@@ -3889,6 +3889,28 @@
    *   原因，不再静默。
    */
   const fontJobs = new Map();   // 字体 base64 指纹 -> { key, font, family, cache }
+const fontNoise = new Set();  // v1.4.7：同一字体只报一次，避免页面每轮刷同一条 warn
+function fontWarnOnce(key, msg) {
+  const k = String(key || '').slice(0, 80);
+  if (fontNoise.has(k)) return;
+  fontNoise.add(k);
+  log(msg, 'warn');
+}
+/* 看前 4 字节认字体容器格式：超星 404 时会返回 HTML，直接进 TTF 解析就会报
+ * "missing tables" / "Offset is outside the bounds of the DataView" 这种噪音 */
+function sniffFontKind(buf) {
+  try {
+    const u8 = new Uint8Array(buf);
+    if (u8.length < 12) return 'other';
+    const tag = String.fromCharCode(u8[0], u8[1], u8[2], u8[3]);
+    if (tag === 'wOFF') return 'woff';
+    if (tag === 'wOF2') return 'woff2';
+    if (tag === 'true' || tag === 'OTTO' || tag === 'ttcf') return 'sfnt';
+    if (u8[0] === 0 && u8[1] === 1 && u8[2] === 0 && u8[3] === 0) return 'sfnt';
+    if (tag.trim().toLowerCase().startsWith('<') || tag === '<!DO' || tag === '<?xm') return 'html';
+    return 'other';
+  } catch (e) { return 'other'; }
+}
   const fontStats = { hit: 0, total: 0, occHit: 0, occTotal: 0, miss: [], all: [], fonts: 0, ratio: -1, source: '' };
   let fontSigApplied = '';
   let decryptBusy = false;
@@ -4034,7 +4056,8 @@
         const b64 = await fetchFontB64(f.url);
         out.push({ family: f.family, b64 });
       } catch (e) {
-        log('字体文件下载失败（' + String(f.url).slice(0, 70) + '）：' + e.message, 'warn');
+        fontWarnOnce('url:' + f.url, '字体文件下载失败（' + String(f.url).slice(0, 70) + '）：' + e.message +
+          '。这类字体多半是页面普通字体（图标/数字），与题干加密无关，已跳过');
       }
     }
     return out;
@@ -4058,13 +4081,29 @@
       if (!old.family && face.family) old.family = face.family;
       return old;
     }
+    let buf = null;
+    try { buf = base64ToBuf(face.b64); } catch (e) {
+      fontWarnOnce('decode:' + key, '字体内容解不开（' + e.message + '），已跳过');
+      return null;
+    }
+    const kind = sniffFontKind(buf);
+    if (kind !== 'sfnt') {
+      // woff/woff2 需要额外解压，超星的题干加密字体一直是裸 TTF；其余格式（含 404 的 HTML）
+      // 与题干无关，直接跳过并不再刷屏
+      if (kind === 'woff' || kind === 'woff2') {
+        fontWarnOnce('kind:' + key, '发现 ' + kind + ' 格式字体，脚本只解 TTF，已跳过（不影响明文题干）');
+      } else if (kind === 'html') {
+        fontWarnOnce('html:' + key, '字体地址返回的是 HTML 而不是字体文件（地址失效），已跳过');
+      }
+      return null;
+    }
     try {
-      const font = ttfParse(base64ToBuf(face.b64));
+      const font = ttfParse(buf);
       const job = { key, font, family: face.family || '', cache: new Map() };
       fontJobs.set(key, job);
       return job;
     } catch (e) {
-      log('加密字体解析失败（' + e.message + '），该字体按未识别处理', 'warn');
+      fontWarnOnce('parse:' + key, '加密字体解析失败（' + e.message + '），该字体按未识别处理');
       return null;
     }
   }
@@ -4122,23 +4161,40 @@
    * 老版这几条失败分支只是 return：元素上没有 data-cxa-leg → legibilityOf() 返回 null
    * → 主流程「rate !== null && rate < 0.35」判不到 → 密文被当成正常题干直接喂给模型，
    * 答案照填。这正是「识别大大的有问题」的落点。标成 0/N 后会走「可读率过低不硬答」。 */
+  /* v1.4.7：先看元素文本里到底有没有 PUA 私用区字符，再决定标不标不可读。
+   * 1.4.2 那版按类名一刀切，而超星会把选项字母 A/B/C/D 也套上 font-cxsecret
+   * （样式上换成图标字形，文本仍是明文），于是整页每题都被标成 0/N →
+   * 可读率 0% → 命中「密文不硬答」，一题都不答，只剩日志刷屏。 */
+  function puaCount(s) {
+    const m = String(s || '').match(/[\uE000-\uF8FF]/g);
+    return m ? m.length : 0;
+  }
+
   function markUnreadable(root) {
     const els = $$('.font-cxsecret', root);
     if (!els.length) return 0;
     let n = 0;
     els.forEach((el) => {
-      let cnt = 0;
+      const txt = String(el.textContent || '');
+      const pua = puaCount(txt);
+      if (!pua) {
+        // 明文元素（选项字母这类）：清掉可能残留的旧标记，不要标成不可读
+        try { el.removeAttribute('data-cxa-leg'); } catch (e) { /* ignore */ }
+        return;
+      }
       try {
-        cnt = Array.from(String(el.textContent || '')).filter((c) => String(c).trim()).length;
-      } catch (e) { cnt = 0; }
-      try {
-        el.setAttribute('data-cxa-leg', '0/' + Math.max(1, cnt));
+        el.setAttribute('data-cxa-leg', '0/' + Math.max(1, pua));
         n++;
       } catch (e) { /* ignore */ }
     });
     // 汇总到题目容器上，legibilityOf(q.el) 向上找 8 层能命中
     const boxes = $$('.TiMu, .questionLi, .qtDetail, .ans-videoquiz, .answerCon, .mark_item', root);
     boxes.forEach((box) => {
+      // 整题文本本来就是明文（没有 PUA）：无论子元素标了什么，都判可读
+      if (!puaCount(box.textContent)) {
+        try { box.removeAttribute('data-cxa-leg'); } catch (e) { /* ignore */ }
+        return;
+      }
       let h = 0;
       let t = 0;
       $$('[data-cxa-leg]', box).forEach((x) => {
@@ -5260,6 +5316,8 @@
       });
       // v1.2.7：按每题密文可读率判断，读不出来的题不硬答（乱码硬猜正是答错的主要来源）
       qs.forEach((q) => {
+        // v1.4.7：明文题干直接判可读，不让容器上的旧标记把整题带进「不硬答」
+        if (!puaCount(q.el && q.el.textContent)) { q.legibility = 1; return; }
         const rate = legibilityOf(q.el);
         q.legibility = rate;
         if (rate !== null && rate < 0.35) q.encrypted = true;

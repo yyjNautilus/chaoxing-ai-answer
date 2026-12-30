@@ -11,13 +11,13 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | **1.4.6** |
+| 版本 | **1.4.7** |
 | 文件 | `学习通答题-精简版.user.js` |
 | 作者 | yyjNautilus |
-| 规模 | 6788 行 / 约 1.37 MB（内嵌 20902 条字形指纹，不联网拉字体表） |
+| 规模 | 6849 行 / 约 1.37 MB（内嵌 20902 条字形指纹，不联网拉字体表） |
 | 自测 | `node --check` 通过；分发地址实测：jsDelivr / ghproxy.net / raw 均返回最新版（gh-proxy.com 有 CDN 缓存，可能短暂滞后） |
 
-## 一键安装（三条地址，任选一条，装到的都是同一份 1.4.5）
+## 一键安装（三条地址，任选一条，装到的都是同一份 1.4.7）
 
 **① 主推 · jsDelivr（公共 CDN，国内实测 1.4 MB 约 0.7 秒，最省事）**
 
@@ -122,6 +122,7 @@ frag0..frag5 + 1.0.16 代码区间  →  font_v127_patch  →  panel_v128_patch
   →  update_downloader_patch（v1.4.4：内置更新下载器，多镜像 + 8 段 Range）
   →  public_channel_patch（v1.4.5：镜像版本探测 + jsDelivr 兜底）
   →  author_patch（v1.4.6：署名改 yyjNautilus、补 homepage/support、License）
+→  legibility_patch（v1.4.7：密文可读率只按 PUA 判，明文题干不再被误标、字体噪音降为一次）
 ```
 
 （`wait_ready_patch` / `update_downloader_patch` / `public_channel_patch` 也可以对成品单独跑，脚本自带锚点唯一性校验与改前备份。）
@@ -143,6 +144,7 @@ _build/                        构建与自测脚本、字形表 table.json、�
 
 | 版本 | 要点 |
 |---|---|
+| 1.4.7 | **修「一直弹面板、完全不答题」**：`markUnreadable` 改成先看文本里有没有 PUA 私用区字符再标记（老版按 `.font-cxsecret` 类名一刀切，而超星给选项字母 A/B/C/D 也套了这个类，导致每题可读率 0% → 命中「密文不硬答」全线跳过）；`legibilityOf` 前加明文直通；字体下载/解析失败按 URL+格式去重，只报一次，不再刷屏；解析前先认字体容器格式（TTF/WOFF/WOFF2/HTML）| 
 | 1.4.6 | 署名改为 yyjNautilus（`@author` / `@copyright`），补 `@homepageURL` / `@supportURL`；仓库加 `LICENSE`（MIT）。`@namespace` 故意保持不变，避免篡改猴把新版当成另一个脚本 |
 | 1.4.5 | 版本探测改走镜像读文件头（不再依赖 `api.github.com`）；下载兜底加 jsDelivr；`updateMirrorUrls` 支持 `jsDelivr` 的 `gh/<repo>@main/<file>` 形式 |
 | 1.4.4 | **内置更新下载器**：直连 + 镜像兜底、≥1 MB 8 段 Range 并发、下载后校验字节数/脚本头/版本；面板新增「下载并安装更新」 |
@@ -152,7 +154,7 @@ _build/                        构建与自测脚本、字形表 table.json、�
 ## 限制
 
 - 只负责答题，不碰视频播放、文档滚动、章节任务点与自动下一节（那些交给 OCS）。
-- 装完/更新完必须**刷新一次学习通页面**，面板才会跑新代码；确认版本看面板日志里打印的 `v1.4.5`，或篡改猴管理面板里该脚本的版本号。
+- 装完/更新完必须**刷新一次学习通页面**，面板才会跑新代码；确认版本看面板日志里打印的 `v1.4.7`，或篡改猴管理面板里该脚本的版本号。
 - 双模型校验命中前提是「校验模型与主模型不同」；跨平台互查要用「多通道」。
 - DeepSeek 官方 `deepseek-v4-pro` 现在与 `deepseek-flash` 走同一个底层模型，拿它当校验模型等于自问自答。
 - Key 保险库按平台 id 存储：同一平台在 A/B/C 共用一个 Key；需要同平台多 Key 时，可在某一路选不同的中转条目。
