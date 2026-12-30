@@ -4345,6 +4345,21 @@ function sniffFontKind(buf) {
       const boxes = $$('.TiMu, .questionLi, .qtDetail, .ans-videoquiz, .answerCon, .mark_item', root);
       if (!secretEls.length && !boxes.length) return;
 
+      /* v1.4.7：整页文本里没有任何 PUA 私用区字符 → 根本不需要字体解密。
+       * 超星会给选项字母 A/B/C/D 也套上 .font-cxsecret（样式换成图标字形，文本仍是明文），
+       * 老版照样去下载字体、解析、再按类名标「不可读」，于是明文页面也报一堆 404、
+       * 每轮都刷屏、每题被判密文不答。这里直接认明文，把类名与旧标记清掉。 */
+      const puaAll = secretEls.concat(boxes).reduce((a, el) => a + puaCount(el.textContent), 0);
+      if (puaAll === 0) {
+        secretEls.forEach((el) => {
+          try { el.classList.remove('font-cxsecret'); el.removeAttribute('data-cxa-leg'); } catch (e) { /* ignore */ }
+        });
+        boxes.forEach((b) => { try { b.removeAttribute('data-cxa-leg'); } catch (e) { /* ignore */ } });
+        decryptFailed = false;
+        fontStats.source = '明文（无 PUA，跳过解密）';
+        return;
+      }
+
       // 1) 字体发现：内联 style / <link> 样式表 / 同源子 frame / url() 外链
       let faces = collectFacesDeep(root);
       let waitedSrc = '';
