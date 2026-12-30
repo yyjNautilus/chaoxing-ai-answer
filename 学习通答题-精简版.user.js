@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🎓 学习通 AI 答题 · 精简版（只答题）
 // @namespace    https://lcs.local/cx-ans-only
-// @version      1.4.0
+// @version      1.4.3
 // @description  支持多家 OpenAI 兼容平台：DeepSeek / 通义千问（百炼）/ Kimi / 智谱 GLM / 豆包方舟 / 混元 / 千帆 / MiniMax / 硅基流动 / OpenAI / OpenRouter / Groq / 自定义中转，模型名可手填。只保留答题：看到题目就答 → 答完提交 → 题目页还有「下一页」就先翻页继续答，最后一页才提交。答题策略与原版一致（DeepSeek 双模型校验、置信度阈值、拟人节奏、字体解密、本地答案缓存）。已移除视频播放、视频弹题、章节任务点、自动下一节、文档滚动、多任务点队列、跳过清单等全部非答题功能；可与 OCS 网课助手并存：视频与章节翻页交给它，题目页内翻页与提交交给本脚本。
 // @author       Little Code Sauce
 // @license      MIT
@@ -45,7 +45,7 @@
    * 0. 基础工具
    * ==================================================================== */
   // 版本号单一来源：优先用篡改猴元数据里的 @version，取不到才用兜底常量
-  const FALLBACK_VERSION = '1.4.0';
+  const FALLBACK_VERSION = '1.4.3';  // v1.4.2 密文不硬答（含 v1.4.1 字体等待）
   const VERSION = (() => {
     try {
       if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
@@ -148,6 +148,7 @@
     fontPlaceholder: true,   // v1.2.7：解不出的加密字符替换成「□」，不再把乱码喂给模型
     skipIllegible: true,     // v1.2.7：题干密文可读率低于 35% 的题不硬答
     decryptFont: true,       // 解密切题干字体
+    fontWaitMs: 5000,        // v1.4.1：有密文但字体还没注入时，最多等多久（毫秒，每 300ms 重扫一次）
     // ---- 答题策略（与原版完全一致，不做改动）----
     dualCheck: true,         // 双模型校验：两边都答且不同才留空
     dualConflictFill: true,  // v1.2.5：冲突时按主模型答案填入（关掉 = 回旧行为，冲突一律留空）
@@ -3872,25 +3873,177 @@
    * 只解一次字体。超星每个章节/每个题目 iframe 都会重新下发字体子集文件，
    * 换页后字体变了却不再解密 → 后面所有题干都是乱码，模型只能瞎猜，
    * 这是"准确率低"的主因。下面按字体文件指纹缓存、按元素实际 font-family 匹配。
+   *
+   * v1.4.1（2026-12-29）：补上"字体还没到就放弃"的时序洞
+   *   现象：面板显示的是「當瞰大革命」这种看似中文的乱码，但页面左侧显示正常 ——
+   *   说明浏览器其实已经用加密字体渲染对了，只是脚本抓 textContent 时字体/样式
+   *   还没注入，decryptDocument 在 faces.length === 0 处静默 return，之后又没有
+   *   任何东西触发重新解密。下一轮（翻页、点按钮）字体到位就解对了，所以表现为
+   *   "第一遍识别差、第二遍突然好了"。
+   *   现在：① 有 .font-cxsecret 就等字体（默认 5s，每 300ms 重扫）；② 字体可以从
+   *   内联 style / <link> 样式表 / 同源子 frame / url() 外链字体文件多来源发现；
+   *   ③ 用 MutationObserver 盯着新出现的密文节点，自动补解；④ 解不了时打日志说清
+   *   原因，不再静默。
    */
   const fontJobs = new Map();   // 字体 base64 指纹 -> { key, font, family, cache }
-  const fontStats = { hit: 0, total: 0, occHit: 0, occTotal: 0, miss: [], all: [], fonts: 0, ratio: -1 };
+  const fontStats = { hit: 0, total: 0, occHit: 0, occTotal: 0, miss: [], all: [], fonts: 0, ratio: -1, source: '' };
   let fontSigApplied = '';
+  let decryptBusy = false;
+  let fontWatchStarted = false;
+  let fontWatchTimer = null;
 
+  const FONT_SRC_URL_RE = /url\(\s*['"]?([^)'"]+)['"]?\s*\)/i;
+
+  /* 从一段 src 值里认出字体来源：data:base64 → b64；url(http/相对路径) → url */
+  function faceFromSrc(family, src) {
+    const s = String(src || '');
+    const m = s.match(/base64,([A-Za-z0-9+/=\s]+)/i);
+    if (m) {
+      const clean = m[1].replace(/\s/g, '');
+      if (clean.length > 200) return { family: family || '', b64: clean };
+    }
+    const u = s.match(FONT_SRC_URL_RE);
+    if (u && !/^data:/i.test(u[1])) {
+      let url = u[1];
+      try { url = new URL(url, location.href).href; } catch (e) { /* 保留原样 */ }
+      return { family: family || '', url };
+    }
+    return null;
+  }
+
+  /* 扫一段样式文本里的 @font-face（内联 <style> 用） */
   function collectFontFaces(styleText) {
     const faces = [];
     const txt = String(styleText || '');
     const blocks = txt.match(/@font-face\s*\{[^}]*\}/gi) || [];
     blocks.forEach((b) => {
-      const fam = (b.match(/font-family\s*:\s*['"]?([^;'"}\s]+)/i) || [])[1] || '';
-      const b64 = (b.match(/base64,([A-Za-z0-9+/=\s]+)/i) || [])[1] || '';
-      const clean = b64.replace(/\s/g, '');
-      if (clean.length > 200) faces.push({ family: fam, b64: clean });
+      const famRaw = (b.match(/font-family\s*:\s*([^;}]+)/i) || [])[1] || '';
+      const fam = famRaw.replace(/^['"\s]+|['"\s]+$/g, '');
+      const f = faceFromSrc(fam, (b.match(/src\s*:\s*([^;}]+)/i) || [])[1] || b);
+      if (f) faces.push(f);
     });
     if (!faces.length) {
-      const b64 = (txt.match(/base64,([A-Za-z0-9+/=\s]+)/i) || [])[1] || '';
-      const clean = b64.replace(/\s/g, '');
-      if (clean.length > 200) faces.push({ family: '', b64: clean });
+      const f = faceFromSrc('', txt);
+      if (f) faces.push(f);
+    }
+    return faces;
+  }
+
+  /* 扫样式表对象（<link> 外链、<style> 都在这；跨域表读 cssRules 会抛，跳过） */
+  function collectFacesFromSheets(root) {
+    const faces = [];
+    let sheets = [];
+    try { sheets = Array.from(root.styleSheets || []); } catch (e) { sheets = []; }
+    sheets.forEach((sh) => {
+      let rules = null;
+      try { rules = sh.cssRules; } catch (e) { rules = null; }   // 跨域样式表无权限
+      if (!rules) return;
+      Array.from(rules).forEach((r) => {
+        if (!r || !r.style || typeof r.style.getPropertyValue !== 'function') return;
+        const src = r.style.getPropertyValue('src');
+        if (!src) return;
+        const fam = String(r.style.getPropertyValue('font-family') || '').replace(/^['"\s]+|['"\s]+$/g, '');
+        const f = faceFromSrc(fam, src);
+        if (f) faces.push(f);
+      });
+    });
+    return faces;
+  }
+
+  function collectFaces(root) {
+    const out = [];
+    const add = (arr) => {
+      arr.forEach((f) => {
+        if (!f) return;
+        const dup = out.some((x) => (f.b64 && x.b64 === f.b64) || (f.url && x.url === f.url));
+        if (!dup) out.push(f);
+      });
+    };
+    $$('style', root).forEach((s) => add(collectFontFaces(s.textContent || '')));
+    add(collectFacesFromSheets(root));
+    return out;
+  }
+
+  /* 顶层再顺带扫一遍同源子 frame：超星有时把字体定义放在父页面 */
+  function collectFacesDeep(root) {
+    const out = collectFaces(root);
+    if (root === document) {
+      $$('iframe, frame', root).forEach((fr) => {
+        let d = null;
+        try { d = fr.contentDocument; } catch (e) { d = null; }
+        if (!d || !d.documentElement) return;
+        collectFaces(d).forEach((f) => {
+          const dup = out.some((x) => (f.b64 && x.b64 === f.b64) || (f.url && x.url === f.url));
+          if (!dup) out.push(f);
+        });
+      });
+    }
+    return out;
+  }
+
+  function bufToB64(buf) {
+    const bytes = new Uint8Array(buf);
+    const CH = 0x8000;
+    let s = '';
+    for (let i = 0; i < bytes.length; i += CH) {
+      s += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CH, bytes.length)));
+    }
+    return btoa(s);
+  }
+
+  /* 外链字体（woff/woff2/ttf）下载成 base64，交给原来的 TTF 解析链路 */
+  function fetchFontB64(url) {
+    return new Promise((resolve, reject) => {
+      const done = (b64) => {
+        if (b64 && b64.length > 200) resolve(b64);
+        else reject(new Error('字体内容过短'));
+      };
+      const viaFetch = () => {
+        fetch(url, { credentials: 'include' })
+          .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status))))
+          .then((b) => done(bufToB64(b)))
+          .catch(reject);
+      };
+      if (typeof GM_xmlhttpRequest !== 'function') { viaFetch(); return; }
+      try {
+        GM_xmlhttpRequest({
+          url,
+          method: 'GET',
+          responseType: 'arraybuffer',
+          timeout: 12000,
+          onload: (r) => {
+            if (r.status && (r.status < 200 || r.status >= 300)) { reject(new Error('HTTP ' + r.status)); return; }
+            try { done(bufToB64(r.response)); } catch (e) { reject(e); }
+          },
+          onerror: () => reject(new Error('网络错误')),
+          ontimeout: () => reject(new Error('下载超时')),
+        });
+      } catch (e) { viaFetch(); }
+    });
+  }
+
+  async function resolveFaces(faces) {
+    const out = [];
+    for (const f of faces) {
+      if (f.b64) { out.push(f); continue; }
+      if (!f.url) continue;
+      try {
+        const b64 = await fetchFontB64(f.url);
+        out.push({ family: f.family, b64 });
+      } catch (e) {
+        log('字体文件下载失败（' + String(f.url).slice(0, 70) + '）：' + e.message, 'warn');
+      }
+    }
+    return out;
+  }
+
+  /* 等字体注入：超星的 <style> 常在内容之后才插进来 */
+  async function waitForFaces(root, ms) {
+    const t0 = Date.now();
+    let faces = collectFacesDeep(root);
+    while (!faces.length && Date.now() - t0 < ms) {
+      await sleep(300);
+      faces = collectFacesDeep(root);
     }
     return faces;
   }
@@ -3960,6 +4113,41 @@
       n = n.parentElement;
     }
     return null;
+  }
+
+  /* v1.4.2：字体没找到 / 解不出时，把仍带密文类名的元素标成「完全不可读」(0/N)。
+   * 老版这几条失败分支只是 return：元素上没有 data-cxa-leg → legibilityOf() 返回 null
+   * → 主流程「rate !== null && rate < 0.35」判不到 → 密文被当成正常题干直接喂给模型，
+   * 答案照填。这正是「识别大大的有问题」的落点。标成 0/N 后会走「可读率过低不硬答」。 */
+  function markUnreadable(root) {
+    const els = $$('.font-cxsecret', root);
+    if (!els.length) return 0;
+    let n = 0;
+    els.forEach((el) => {
+      let cnt = 0;
+      try {
+        cnt = Array.from(String(el.textContent || '')).filter((c) => String(c).trim()).length;
+      } catch (e) { cnt = 0; }
+      try {
+        el.setAttribute('data-cxa-leg', '0/' + Math.max(1, cnt));
+        n++;
+      } catch (e) { /* ignore */ }
+    });
+    // 汇总到题目容器上，legibilityOf(q.el) 向上找 8 层能命中
+    const boxes = $$('.TiMu, .questionLi, .qtDetail, .ans-videoquiz, .answerCon, .mark_item', root);
+    boxes.forEach((box) => {
+      let h = 0;
+      let t = 0;
+      $$('[data-cxa-leg]', box).forEach((x) => {
+        const p = String(x.getAttribute('data-cxa-leg') || '0/0').split('/');
+        h += Number(p[0]) || 0;
+        t += Number(p[1]) || 0;
+      });
+      if (t > 0) {
+        try { box.setAttribute('data-cxa-leg', h + '/' + t); } catch (e) { /* ignore */ }
+      }
+    });
+    return n;
   }
 
   function cxaStamp() {
@@ -4058,177 +4246,240 @@
     cxaDownload(JSON.stringify(data, null, 2), '学习通字形对照_' + stamp + '.json', 'application/json');
   }
 
+  /* 密文节点是后插进来的（超星先出文字、后插字体/样式）：补一次解密。
+   * 只盯 childList（解密改的是文本节点内容，不会触发），所以不会自己套自己。 */
+  function startFontWatch() {
+    if (fontWatchStarted) return;
+    if (typeof MutationObserver !== 'function' || !document.body) return;
+    fontWatchStarted = true;
+    const obs = new MutationObserver((muts) => {
+      let hit = false;
+      for (const m of muts) {
+        if (m.type !== 'childList' || !m.addedNodes || !m.addedNodes.length) continue;
+        for (const n of Array.from(m.addedNodes)) {
+          if (!n || n.nodeType !== 1) continue;
+          if (n.tagName === 'STYLE' || n.tagName === 'LINK') { hit = true; break; }
+          if (n.classList && n.classList.contains('font-cxsecret')) { hit = true; break; }
+          if (n.querySelector && n.querySelector('.font-cxsecret')) { hit = true; break; }
+        }
+        if (hit) break;
+      }
+      if (!hit) return;
+      clearTimeout(fontWatchTimer);
+      fontWatchTimer = setTimeout(() => {
+        try { decryptDocument(document, false); } catch (e) { /* ignore */ }
+      }, 600);
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+  }
+
   async function decryptDocument(doc, force) {
     const root = doc || document;
     if (!CFG.decryptFont) return;
-    decryptFailed = false;
+    if (decryptBusy) return;
+    decryptBusy = true;
+    try {
+      decryptFailed = false;
+      startFontWatch();
 
-    const secretEls = $$('.font-cxsecret', root);
-    const boxes = $$('.TiMu, .questionLi, .qtDetail, .ans-videoquiz, .answerCon, .mark_item', root);
-    if (!secretEls.length && !boxes.length) return;
+      const secretEls = $$('.font-cxsecret', root);
+      const boxes = $$('.TiMu, .questionLi, .qtDetail, .ans-videoquiz, .answerCon, .mark_item', root);
+      if (!secretEls.length && !boxes.length) return;
 
-    const faces = [];
-    $$('style', root).forEach((s) => {
-      const txt = s.textContent || '';
-      if (!/base64,/.test(txt)) return;
-      if (!/font-cxsecret/.test(txt) && !secretEls.length) return;
-      collectFontFaces(txt).forEach((f) => faces.push(f));
-    });
-    if (!faces.length) return;
+      // 1) 字体发现：内联 style / <link> 样式表 / 同源子 frame / url() 外链
+      let faces = collectFacesDeep(root);
+      let waitedSrc = '';
+      if (!faces.length && secretEls.length) {
+        // 2) 有密文就是字体还没注入 —— 等一会儿，别直接放弃（老版就是在这里静默 return）
+        faces = await waitForFaces(root, Number(CFG.fontWaitMs) || 0);
+        if (faces.length) waitedSrc = '等到了';
+      }
+      if (!faces.length) {
+        if (secretEls.length) {
+          // v1.4.2：等不到字体也必须标成不可读，否则密文会被当成正常题干喂给模型
+          decryptFailed = true;
+          const marked = markUnreadable(root);
+          log('题目标了加密类名，但本页没找到加密字体（@font-face 还没注入，或只在跨域外链样式里）。' +
+            '已把 ' + marked + ' 处密文标成「不可读」，本轮不硬答、不提交；字体一出现会自动补解并重试', 'warn');
+        }
+        return;
+      }
 
-    const jobs = faces.map(getFontJob).filter(Boolean);
-    if (!jobs.length) { decryptFailed = true; return; }
+      const resolved = await resolveFaces(faces);
+      const jobs = resolved.map(getFontJob).filter(Boolean);
+      if (!jobs.length) {
+        decryptFailed = true;
+        markUnreadable(root);
+        log('找到 ' + resolved.length + ' 个字体定义，但没有一个是能解析的 TTF（可能是 woff2 子集）：本轮解不了。' +
+          '密文已标成「不可读」不会硬答；若题干是乱码，把这一条日志发给助手处理', 'warn');
+        return;
+      }
 
-    const table = await loadFontTable();
-    if (!table) {
-      decryptFailed = true;
-      log('内嵌字体表加载失败：题目会按「识别失败」处理，不会拿乱码硬答', 'warn');
-      return;
-    }
+      const table = await loadFontTable();
+      if (!table) {
+        decryptFailed = true;
+        markUnreadable(root);
+        log('内嵌字体表加载失败：密文已标成「不可读」，题目按「识别失败」处理，不会拿乱码硬答', 'warn');
+        return;
+      }
 
-    const sig = jobs.map((j) => j.key).join('|') + '#' + secretEls.length + '/' + boxes.length;
-    if (!force && sig === fontSigApplied) return;
-    fontSigApplied = sig;
+      const sig = jobs.map((j) => j.key).join('|') + '#' + secretEls.length + '/' + boxes.length;
+      if (!force && sig === fontSigApplied) return;
+      fontSigApplied = sig;
 
-    fontStats.fonts = jobs.length;
-    fontStats.hit = 0;
-    fontStats.total = 0;
-    fontStats.occHit = 0;
-    fontStats.occTotal = 0;
-    fontStats.miss = [];
-    fontStats.all = [];
+      fontStats.fonts = jobs.length;
+      fontStats.hit = 0;
+      fontStats.total = 0;
+      fontStats.occHit = 0;
+      fontStats.occTotal = 0;
+      fontStats.miss = [];
+      fontStats.all = [];
+      fontStats.source = (waitedSrc ? waitedSrc + '/' : '') +
+        (resolved.some((f) => f.url) ? 'url' : 'inline') + (jobs.length > 1 ? '/多字体' : '');
 
-    const seenStat = new Set();
-    let changed = 0;
+      const seenStat = new Set();
+      let changed = 0;
 
-    const handleLeaf = (el) => {
-      let job = null;
-      if (el.classList && el.classList.contains('font-cxsecret')) job = jobs[0];
-      if (!job) job = pickFontJob(el, jobs);
-      if (!job) return;
-      const doneKey = el.getAttribute && el.getAttribute('data-cxa-dec');
-      if (doneKey === job.key) return;
+      const handleLeaf = (el) => {
+        // 3) 按元素实际 font-family 选字体；只有"整页只有一个字体 + 标了类名"才硬用第一个
+        let job = pickFontJob(el, jobs);
+        if (!job && jobs.length === 1 && el.classList && el.classList.contains('font-cxsecret')) job = jobs[0];
+        if (!job) return;
+        const doneKey = el.getAttribute && el.getAttribute('data-cxa-dec');
+        if (doneKey === job.key) return;
 
-      let occTotal = 0;
-      let occHit = 0;
-      let touched = false;
+        let occTotal = 0;
+        let occHit = 0;
+        let touched = false;
 
-      const walk = (node) => {
-        if (node.nodeType === 3) {
-          const raw = node.nodeValue || '';
-          if (!raw) return;
-          let out = '';
-          for (const ch of Array.from(raw)) {
-            const cp = ch.codePointAt(0);
-            if (cp < 0x20) { out += ch; continue; }
-            let gid = 0;
-            let res = null;
-            let full = '';
-            try { gid = job.font.codeToGlyph(cp); } catch (e) { gid = 0; }
-            if (!gid) { out += ch; continue; }   // 字体里没有这个码位：这字不是该字体渲染的，保持原样
-            occTotal++;
-            try {
-              const path = ttfGlyphPath(job.font, gid, 0);
-              if (path.cmds.length) {
-                full = md5Hex(JSON.stringify(path));
-                let v = table[full];
-                if (v === undefined) v = table[full.slice(24)];
-                if (v !== undefined) res = String.fromCodePoint(Number(v));
+        const walk = (node) => {
+          if (node.nodeType === 3) {
+            const raw = node.nodeValue || '';
+            if (!raw) return;
+            let out = '';
+            for (const ch of Array.from(raw)) {
+              const cp = ch.codePointAt(0);
+              if (cp < 0x20) { out += ch; continue; }
+              let gid = 0;
+              let res = null;
+              let full = '';
+              try { gid = job.font.codeToGlyph(cp); } catch (e) { gid = 0; }
+              if (!gid) { out += ch; continue; }   // 字体里没有这个码位：这字不是该字体渲染的，保持原样
+              occTotal++;
+              try {
+                const path = ttfGlyphPath(job.font, gid, 0);
+                if (path.cmds.length) {
+                  full = md5Hex(JSON.stringify(path));
+                  let v = table[full];
+                  if (v === undefined) v = table[full.slice(24)];
+                  if (v !== undefined) res = String.fromCodePoint(Number(v));
+                }
+              } catch (e) { res = null; }
+              if (res) {
+                occHit++;
+                if (res !== ch) { out += res; touched = true; } else out += ch;
+              } else {
+                out += CFG.fontPlaceholder ? '□' : ch;
+                if (CFG.fontPlaceholder && ch !== '□') touched = true;
               }
-            } catch (e) { res = null; }
-            if (res) {
-              occHit++;
-              if (res !== ch) { out += res; touched = true; } else out += ch;
-            } else {
-              out += CFG.fontPlaceholder ? '□' : ch;
-              if (CFG.fontPlaceholder && ch !== '□') touched = true;
+              const sk = job.key + ':' + cp;
+              if (!seenStat.has(sk)) {
+                seenStat.add(sk);
+                fontStats.total++;
+                if (res) fontStats.hit++;
+                const item = {
+                  ch, cp, gid, md5: full, family: job.family, key: job.key, result: res || '',
+                };
+                fontStats.all.push(item);
+                if (!res) fontStats.miss.push(item);
+              }
             }
-            const sk = job.key + ':' + cp;
-            if (!seenStat.has(sk)) {
-              seenStat.add(sk);
-              fontStats.total++;
-              if (res) fontStats.hit++;
-              const item = {
-                ch, cp, gid, md5: full, family: job.family, key: job.key, result: res || '',
-              };
-              fontStats.all.push(item);
-              if (!res) fontStats.miss.push(item);
-            }
+            if (out !== raw && out !== node.nodeValue) { node.nodeValue = out; }
+          } else if (node.nodeType === 1 && node.tagName !== 'SCRIPT' && node.tagName !== 'STYLE') {
+            Array.from(node.childNodes).forEach(walk);
           }
-          if (out !== raw && out !== node.nodeValue) { node.nodeValue = out; }
-        } else if (node.nodeType === 1 && node.tagName !== 'SCRIPT' && node.tagName !== 'STYLE') {
-          Array.from(node.childNodes).forEach(walk);
+        };
+
+        walk(el);
+        try { el.setAttribute('data-cxa-dec', job.key); } catch (e) { /* ignore */ }
+        // v1.4.2：处理过就把密文类名去掉（哪怕字体里没有这些码位），否则收尾的
+        // markUnreadable 会把「本来就不是密文」的元素误标成不可读，白白跳过整道题
+        if (el.classList) el.classList.remove('font-cxsecret');
+        if (occTotal > 0) {
+          fontStats.occTotal += occTotal;
+          fontStats.occHit += occHit;
+          try { el.setAttribute('data-cxa-leg', occHit + '/' + occTotal); } catch (e) { /* ignore */ }
+          if (touched) changed++;
         }
       };
 
-      walk(el);
-      try { el.setAttribute('data-cxa-dec', job.key); } catch (e) { /* ignore */ }
-      if (occTotal > 0) {
-        fontStats.occTotal += occTotal;
-        fontStats.occHit += occHit;
-        try { el.setAttribute('data-cxa-leg', occHit + '/' + occTotal); } catch (e) { /* ignore */ }
-        if (touched) changed++;
-        if (el.classList) el.classList.remove('font-cxsecret');
-      }
-    };
+      // 只取"叶子文本元素"：自身直接含文本、且没有子元素含文本，
+      // 保证每个文本节点只被处理一次，不会父元素解密后子元素再解一遍变错字。
+      const targetSet = new Set();
+      const pushLeaf = (el) => {
+        if (!el || !el.children) {
+          if (el && el.nodeType === 1) targetSet.add(el);
+          return;
+        }
+        let hasChildText = false;
+        for (const c of Array.from(el.children)) {
+          if (String(c.textContent || '').trim()) { hasChildText = true; break; }
+        }
+        if (hasChildText) return;
+        let hasOwnText = false;
+        for (const n of Array.from(el.childNodes)) {
+          if (n.nodeType === 3 && String(n.nodeValue || '').trim()) { hasOwnText = true; break; }
+        }
+        if (hasOwnText) targetSet.add(el);
+      };
 
-    // 只取"叶子文本元素"：自身直接含文本、且没有子元素含文本，
-    // 保证每个文本节点只被处理一次，不会父元素解密后子元素再解一遍变错字。
-    const targetSet = new Set();
-    const pushLeaf = (el) => {
-      if (!el || !el.children) {
-        if (el && el.nodeType === 1) targetSet.add(el);
-        return;
+      secretEls.forEach(pushLeaf);
+      if (CFG.decryptScope !== 'class') {
+        boxes.forEach((box) => {
+          pushLeaf(box);
+          $$('*', box).forEach(pushLeaf);
+        });
       }
-      let hasChildText = false;
-      for (const c of Array.from(el.children)) {
-        if (String(c.textContent || '').trim()) { hasChildText = true; break; }
-      }
-      if (hasChildText) return;
-      let hasOwnText = false;
-      for (const n of Array.from(el.childNodes)) {
-        if (n.nodeType === 3 && String(n.nodeValue || '').trim()) { hasOwnText = true; break; }
-      }
-      if (hasOwnText) targetSet.add(el);
-    };
 
-    secretEls.forEach(pushLeaf);
-    if (CFG.decryptScope !== 'class') {
+      targetSet.forEach(handleLeaf);
+
+      // v1.4.2：处理完还带密文类名的（没匹配到字体 / 没进 targetSet）标成不可读，别让它们被硬答
+      const leftUnreadable = markUnreadable(root);
+      if (leftUnreadable) {
+        log('还有 ' + leftUnreadable + ' 处密文没匹配到可用字体，已标成「不可读」本轮不硬答', 'warn');
+      }
+
+      // 把叶子的可读率汇总到题目容器上，供 runAnswerFlow 判断
       boxes.forEach((box) => {
-        pushLeaf(box);
-        $$('*', box).forEach(pushLeaf);
+        let h = 0;
+        let t = 0;
+        $$('[data-cxa-leg]', box).forEach((n) => {
+          const p = String(n.getAttribute('data-cxa-leg') || '0/0').split('/');
+          h += Number(p[0]) || 0;
+          t += Number(p[1]) || 0;
+        });
+        if (t > 0) {
+          try { box.setAttribute('data-cxa-leg', h + '/' + t); } catch (e) { /* ignore */ }
+        }
       });
-    }
 
-    targetSet.forEach(handleLeaf);
-
-    // 把叶子的可读率汇总到题目容器上，供 runAnswerFlow 判断
-    boxes.forEach((box) => {
-      let h = 0;
-      let t = 0;
-      $$('[data-cxa-leg]', box).forEach((n) => {
-        const p = String(n.getAttribute('data-cxa-leg') || '0/0').split('/');
-        h += Number(p[0]) || 0;
-        t += Number(p[1]) || 0;
-      });
-      if (t > 0) {
-        try { box.setAttribute('data-cxa-leg', h + '/' + t); } catch (e) { /* ignore */ }
+      fontStats.ratio = fontStats.occTotal ? fontStats.occHit / fontStats.occTotal : -1;
+      const pct = fontStats.ratio >= 0 ? Math.round(fontStats.ratio * 100) : 0;
+      const extra = (fontStats.fonts > 1 ? '，' + fontStats.fonts + ' 个字体' : '') +
+        (fontStats.source ? '，来源 ' + fontStats.source : '');
+      if (fontStats.total > 0) {
+        if (fontStats.ratio >= 0.9) {
+          log('字体解密：' + fontStats.hit + '/' + fontStats.total + ' 个字形、' +
+            fontStats.occHit + '/' + fontStats.occTotal + ' 次出现（' + pct + '%）' + extra, 'ok');
+        } else {
+          log('字体解密不完整：' + fontStats.hit + '/' + fontStats.total + ' 个字形、' +
+            fontStats.occHit + '/' + fontStats.occTotal + ' 次出现（' + pct + '%）；' +
+            '少 ' + fontStats.miss.length + ' 个字形' + extra + '。设置页点「导出字形对照图」发给助手可补表', 'warn');
+        }
+        if (fontStats.ratio < 0.5) decryptFailed = true;
       }
-    });
-
-    fontStats.ratio = fontStats.occTotal ? fontStats.occHit / fontStats.occTotal : -1;
-    const pct = fontStats.ratio >= 0 ? Math.round(fontStats.ratio * 100) : 0;
-    if (fontStats.total > 0) {
-      if (fontStats.ratio >= 0.9) {
-        log('字体解密：' + fontStats.hit + '/' + fontStats.total + ' 个字形、' +
-          fontStats.occHit + '/' + fontStats.occTotal + ' 次出现（' + pct + '%）' +
-          (fontStats.fonts > 1 ? '，' + fontStats.fonts + ' 个字体' : ''), 'ok');
-      } else {
-        log('字体解密不完整：' + fontStats.hit + '/' + fontStats.total + ' 个字形、' +
-          fontStats.occHit + '/' + fontStats.occTotal + ' 次出现（' + pct + '%）；' +
-          '少 ' + fontStats.miss.length + ' 个字形。设置页点「导出字形对照图」发给 AI 助手可补表', 'warn');
-      }
-      if (fontStats.ratio < 0.5) decryptFailed = true;
+    } finally {
+      decryptBusy = false;
     }
   }
   /* ======================================================================
@@ -4632,11 +4883,12 @@
     let skippedIllegible = 0;
     const todo = questions.filter((q) => {
       if (!o.force && CFG.skipAnswered && qHasAnswerInDom(q)) return false;
-      if (!o.force && CFG.skipIllegible && q.encrypted) { skippedIllegible++; return false; }
+      if (CFG.skipIllegible && q.encrypted) { skippedIllegible++; return false; }
       return true;
     });
     if (skippedIllegible) {
-      log('有 ' + skippedIllegible + ' 题密文可读率过低（<35%），本轮跳过不硬答；想强制重试点「AI 回答本页题目」', 'warn');
+      log('有 ' + skippedIllegible + ' 题题干是密文或可读率过低（<35%），本轮不硬答；' +
+        '等加密字体到位会自动重试（想强行作答可在设置里关掉「题干可读率过低时不硬答」）', 'warn');
     }
     if (!todo.length) {
       log('没有需要作答的题目（可能已作答）', 'info');
@@ -4977,6 +5229,25 @@
       await decryptDocument(document, !!force);
       // 解密会改变 DOM 文本，必须重新解析
       let qs = collectQuestions(document);
+      /* v1.4.3：等题目就绪。
+       * 题目常在 4 层 iframe 深处，点按钮时那层脚本实例或 .TiMu 还没渲染出来，
+       * 旧逻辑会立刻判定「本层 0 题」并放弃，顶层就一直显示 0 题。
+       * 现在读到 0 题先轮询等待（手动 20s / 自动 8s，每 400ms 重试一次），
+       * 题目出现就继续原流程；等满仍没有才按「本层没题」处理。 */
+      if (!qs.length) {
+        const waitBudget = force ? 20000 : 8000;
+        const deadline = Date.now() + waitBudget;
+        let waitedMs = 0;
+        while (!qs.length && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 400));
+          waitedMs += 400;
+          try { await decryptDocument(document, false); } catch (e) { /* ignore */ }
+          qs = collectQuestions(document);
+        }
+        if (qs.length) {
+          log('题目延迟就绪：等了 ' + (Math.round(waitedMs / 100) / 10) + ' 秒，识别到 ' + qs.length + ' 题', 'ok');
+        }
+      }
       // 解析不出来的题（选项 DOM 特殊、图片题、连线题等）不再静默丢弃：
       // 标成 unknown 放到列表里，答不了就报出来，避免「悄悄留空还自动交卷」
       qs.forEach((q) => {
@@ -5080,6 +5351,13 @@
           // 解析失败的题重试也救不回来：状态标成 blocked，让协调方知道「没答完」而不是「答完了」
           cxaState('blocked');
         }
+        // v1.4.2：题干仍是密文（字体没到位 / 解不出）→ 明确 blocked，别让协调方当「答完了」往下走
+        const illegibleLeft = unanswered.filter((q) => q.encrypted);
+        if (illegibleLeft.length) {
+          log('有 ' + illegibleLeft.length + ' 题题干仍是密文（加密字体没找到或解不出），本轮不硬答、不翻页、不提交；' +
+            '字体到位后会自动重试', 'warn');
+          cxaState('blocked');
+        }
         return;
       }
       answeredKey = key;
@@ -5171,6 +5449,40 @@
     return n;
   }
 
+  /* v1.4.2：子页面回报的题目只在该 frame 还活着时才显示。
+   * 老版 CHILD_QS 只增不删：跳到下一章（视频页）后面板还摆着上一章的题，
+   * 看起来像「这章答过了」。这里按 frame 地址递归找 iframe，找不到且超过 4 秒就丢弃。 */
+  function childFrameAlive(key, win, depth) {
+    if (depth > 4) return false;
+    let frames = [];
+    try { frames = Array.from(win.document.querySelectorAll('iframe, frame')); } catch (e) { return true; }
+    for (const f of frames) {
+      let w = null;
+      try { w = f.contentWindow; } catch (e) { w = null; }
+      if (!w) continue;
+      let href = '';
+      try { href = String(w.location.href || ''); } catch (e) { return true; }  // 跨域读不到：保守当作还在
+      if (href && href === key) return true;
+      if (childFrameAlive(key, w, depth + 1)) return true;
+    }
+    return false;
+  }
+
+  function childEntries() {
+    const out = [];
+    const now = Date.now();
+    CHILD_QS.forEach((entry, key) => {
+      const list = Array.isArray(entry) ? entry : ((entry && entry.qs) || []);
+      const at = (entry && entry.at) || now;
+      if (!childFrameAlive(key, window, 0) && now - at > 4000) {
+        CHILD_QS.delete(key);
+        return;
+      }
+      (list || []).forEach((q) => out.push(q));
+    });
+    return out;
+  }
+
   // 顶层优先用自己的题目；顶层没有（题目在子页面）就用子页面回报的清单
   function displayQuestions() {
     if (state.questions && state.questions.length) {
@@ -5184,16 +5496,14 @@
       }));
     }
     const out = [];
-    CHILD_QS.forEach((list) => {
-      (list || []).forEach((q) => out.push({
-        stem: q.stem,
-        type: q.type,
-        answer: q.answer && q.answer.length ? q.answer.join(' / ') : '',
-        filled: !!q.filled,
-        unknown: q.type === 'unknown',
-        child: true,
-      }));
-    });
+    childEntries().forEach((q) => out.push({
+      stem: q.stem,
+      type: q.type,
+      answer: q.answer && q.answer.length ? q.answer.join(' / ') : '',
+      filled: !!q.filled,
+      unknown: q.type === 'unknown',
+      child: true,
+    }));
     return out;
   }
 
@@ -5378,6 +5688,10 @@
       const n = document.querySelectorAll('.TiMu, .questionLi, [qid], .ans-videoquiz').length;
       log('手动答题指令已收到：本页识别到 ' + n + ' 题', 'info');
       const sent = cxaSend('answer');
+      /* v1.4.3：iframe 里的脚本实例可能还没起来，补发两次盖住这个时机。
+       * 重复指令不会重复作答——接收端有 state.answering 与页面去重。 */
+      setTimeout(() => { try { cxaSend('answer'); } catch (e) { /* ignore */ } }, 1200);
+      setTimeout(() => { try { cxaSend('answer'); } catch (e) { /* ignore */ } }, 3200);
       if (n === 0) {
         log(sent
           ? ('本页顶层没有题目，已把答题指令转给 ' + sent + ' 个子页面，由那边扫描并作答（日志会汇总到这里）')
@@ -6076,6 +6390,18 @@ details.grp[open] > summary:after { content:'▾'; }
     });
   }
 
+  /* v1.4.2：面板题目定时刷新（只在内容变化时重绘，避免打断滚动） */
+  let cxaLastQSig = '';
+  function refreshQuestionsPanel() {
+    try {
+      const view = displayQuestions();
+      const sig = JSON.stringify(view.map((q) => [q.stem, q.type, q.answer, q.filled, q.unknown, q.child]));
+      if (sig === cxaLastQSig) return;
+      cxaLastQSig = sig;
+      renderQuestions();
+    } catch (e) { /* ignore */ }
+  }
+
   function renderQuestions() {
     if (!UI.root) return;
     const list = UI.root.getElementById('qlist');
@@ -6216,11 +6542,11 @@ details.grp[open] > summary:after { content:'▾'; }
       window.addEventListener('message', (e) => {
         const d = e.data;
         if (!d || d.__lcsQ !== 1 || !Array.isArray(d.qs)) return;
-        CHILD_QS.set(String(d.frame || 'frame'), d.qs);
+        CHILD_QS.set(String(d.frame || 'frame'), { qs: d.qs, at: Date.now() });
         renderQuestions();
         updateStatus();
       });
-      setInterval(() => { reloadCfg(); updateStatus(); }, 1500);
+      setInterval(() => { reloadCfg(); updateStatus(); refreshQuestionsPanel(); }, 1500);
     } else {
       setInterval(reloadCfg, 2000);
     }
