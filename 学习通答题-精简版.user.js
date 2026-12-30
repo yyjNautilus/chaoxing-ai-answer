@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🎓 学习通 AI 答题 · 精简版（只答题）
 // @namespace    https://lcs.local/cx-ans-only
-// @version      1.4.4
+// @version      1.4.5
 // @description  支持多家 OpenAI 兼容平台：DeepSeek / 通义千问（百炼）/ Kimi / 智谱 GLM / 豆包方舟 / 混元 / 千帆 / MiniMax / 硅基流动 / OpenAI / OpenRouter / Groq / 自定义中转，模型名可手填。只保留答题：看到题目就答 → 答完提交 → 题目页还有「下一页」就先翻页继续答，最后一页才提交。答题策略与原版一致（DeepSeek 双模型校验、置信度阈值、拟人节奏、字体解密、本地答案缓存）。已移除视频播放、视频弹题、章节任务点、自动下一节、文档滚动、多任务点队列、跳过清单等全部非答题功能；可与 OCS 网课助手并存：视频与章节翻页交给它，题目页内翻页与提交交给本脚本。
 // @author       Little Code Sauce
 // @license      MIT
@@ -45,7 +45,7 @@
    * 0. 基础工具
    * ==================================================================== */
   // 版本号单一来源：优先用篡改猴元数据里的 @version，取不到才用兜底常量
-  const FALLBACK_VERSION = '1.4.4';  // v1.4.2 密文不硬答（含 v1.4.1 字体等待）
+  const FALLBACK_VERSION = '1.4.5';  // v1.4.2 密文不硬答（含 v1.4.1 字体等待）
   const VERSION = (() => {
     try {
       if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
@@ -5811,15 +5811,38 @@
    * 浏览器不允许脚本静默替换已装的用户脚本，所以流程是：
    *   下载 + 校验 + 存成 .user.js → 篡改猴弹安装页（或把文件拖进浏览器）点安装
    * ==================================================================== */
-  const UPDATE_MIRRORS = ['', 'https://gh-proxy.com/', 'https://ghproxy.net/'];
+  const UPDATE_MIRRORS = ['', 'https://ghproxy.net/', 'https://gh-proxy.com/'];
+  const UPDATE_JSDELIVR = 'https://cdn.jsdelivr.net/gh/';
   const UPDATE_SEGMENTS = 8;
   const UPDATE_MIN_SEG_BYTES = 1024 * 1024;
   let updateDownloading = false;
 
-  function updateMirrorUrls(url) {
-    const out = [];
-    UPDATE_MIRRORS.forEach((p) => out.push(p ? p.replace(/\/+$/, '') + '/' + url : url));
-    return out.filter((u, i) => out.indexOf(u) === i);
+  function updateMirrorUrls(repo) {
+    const r = String(repo || '').trim();
+    const f = encodeURIComponent(UPDATE_FILE);
+    const raw = 'https://raw.githubusercontent.com/' + r + '/main/' + f;
+    const list = [];
+    UPDATE_MIRRORS.forEach((p) => list.push({
+      label: p ? (String(p).split('/')[2] || '镜像') : 'GitHub 直连',
+      url: p ? String(p).replace(/\/+$/, '') + '/' + raw : raw,
+    }));
+    list.push({ label: 'jsDelivr', url: UPDATE_JSDELIVR + r + '@main/' + f });
+    return list;
+  }
+
+  /* v1.4.5：按镜像读文件头 4KB 拿远端 @version（不依赖 api.github.com，国内更稳） */
+  async function probeRemoteVersion(repo) {
+    const list = updateMirrorUrls(repo);
+    for (let i = 0; i < list.length; i++) {
+      try {
+        const res = await gmBinary(list[i].url, { 'Range': 'bytes=0-4000' }, 20000);
+        if (res.status !== 200 && res.status !== 206) continue;
+        const txt = new TextDecoder('utf-8').decode(toU8(res.response));
+        const m = /@version\s+([\d.]+)/.exec(txt);
+        if (m) return { ver: m[1], from: list[i].label, url: list[i].url };
+      } catch (e) { /* 试下一个镜像 */ }
+    }
+    return null;
   }
 
   function gmBinary(url, headers, timeout) {
@@ -5924,12 +5947,12 @@
     const repo = String(CFG.updateRepo || '').trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '');
     if (!repo) { log('下载更新：没填更新仓库（设置页「更新仓库」）', 'warn'); return ''; }
     updateDownloading = true;
-    const base = 'https://raw.githubusercontent.com/' + repo + '/main/' + encodeURIComponent(UPDATE_FILE);
-    const urls = updateMirrorUrls(base);
+    const urls = updateMirrorUrls(repo);
     let lastErr = null;
     try {
-      for (const u of urls) {
-        const label = u === base ? 'GitHub 直连' : ((u.split('/')[2] || '镜像'));
+      for (const item of urls) {
+        const u = item.url;
+        const label = item.label;
         for (let attempt = 1; attempt <= 2; attempt++) {
           try {
             log('更新下载：' + label + '（第 ' + attempt + ' 次）', 'info');
@@ -5985,6 +6008,18 @@
     if (tok) headers['Authorization'] = 'Bearer ' + tok;
     const url = 'https://api.github.com/repos/' + repo + '/contents/' + encodeURIComponent(UPDATE_FILE) + '?ref=main';
     try {
+      // v1.4.5：先按镜像读文件头拿版本，拿不到再回退 GitHub API
+      const head = await probeRemoteVersion(repo);
+      if (head && head.ver) {
+        const cur0 = FALLBACK_VERSION;
+        if (cmpVer(head.ver, cur0) > 0) {
+          log('发现新版本 v' + head.ver + '（当前 v' + cur0 + '，来源 ' + head.from +
+            '）：点下面「下载并安装更新（直连+镜像+分段）」', 'warn');
+        } else if (manual) {
+          log('已是最新：当前 v' + cur0 + '，源上 v' + head.ver + '（来源 ' + head.from + '）', 'ok');
+        }
+        return;
+      }
       const res = await gmRequest({ method: 'GET', url: url, headers: headers, timeout: 30000 });
       if (res.status === 401 || res.status === 403) {
         if (manual) log('更新检查：私有仓库要令牌（设置页填「GitHub 只读令牌」，contents:read 即可）', 'warn');
