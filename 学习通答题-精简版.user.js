@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🎓 学习通 AI 答题 · 精简版（只答题）
 // @namespace    https://lcs.local/cx-ans-only
-// @version      1.4.3
+// @version      1.4.4
 // @description  支持多家 OpenAI 兼容平台：DeepSeek / 通义千问（百炼）/ Kimi / 智谱 GLM / 豆包方舟 / 混元 / 千帆 / MiniMax / 硅基流动 / OpenAI / OpenRouter / Groq / 自定义中转，模型名可手填。只保留答题：看到题目就答 → 答完提交 → 题目页还有「下一页」就先翻页继续答，最后一页才提交。答题策略与原版一致（DeepSeek 双模型校验、置信度阈值、拟人节奏、字体解密、本地答案缓存）。已移除视频播放、视频弹题、章节任务点、自动下一节、文档滚动、多任务点队列、跳过清单等全部非答题功能；可与 OCS 网课助手并存：视频与章节翻页交给它，题目页内翻页与提交交给本脚本。
 // @author       Little Code Sauce
 // @license      MIT
@@ -45,7 +45,7 @@
    * 0. 基础工具
    * ==================================================================== */
   // 版本号单一来源：优先用篡改猴元数据里的 @version，取不到才用兜底常量
-  const FALLBACK_VERSION = '1.4.3';  // v1.4.2 密文不硬答（含 v1.4.1 字体等待）
+  const FALLBACK_VERSION = '1.4.4';  // v1.4.2 密文不硬答（含 v1.4.1 字体等待）
   const VERSION = (() => {
     try {
       if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
@@ -5803,6 +5803,157 @@
   const UPDATE_FILE = '学习通答题-精简版.user.js';
   let updateChecking = false;
 
+  /* ======================================================================
+   * v1.4.4 内置更新下载器（策略照搬「校园网自动连接助手 CampusNet」）
+   *   直连 GitHub → 镜像兜底（gh-proxy / ghproxy）→ 每个地址失败重试一次
+   *   ≥1MB 走 8 段 Range 并发；服务器不认分段就回退单连接
+   *   下完校验字节数与脚本头，不符丢弃重下
+   * 浏览器不允许脚本静默替换已装的用户脚本，所以流程是：
+   *   下载 + 校验 + 存成 .user.js → 篡改猴弹安装页（或把文件拖进浏览器）点安装
+   * ==================================================================== */
+  const UPDATE_MIRRORS = ['', 'https://gh-proxy.com/', 'https://ghproxy.net/'];
+  const UPDATE_SEGMENTS = 8;
+  const UPDATE_MIN_SEG_BYTES = 1024 * 1024;
+  let updateDownloading = false;
+
+  function updateMirrorUrls(url) {
+    const out = [];
+    UPDATE_MIRRORS.forEach((p) => out.push(p ? p.replace(/\/+$/, '') + '/' + url : url));
+    return out.filter((u, i) => out.indexOf(u) === i);
+  }
+
+  function gmBinary(url, headers, timeout) {
+    return new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest !== 'function') {
+        reject(new Error('没有 GM_xmlhttpRequest'));
+        return;
+      }
+      GM_xmlhttpRequest({
+        method: 'GET',
+        url: url,
+        headers: headers || {},
+        responseType: 'arraybuffer',
+        timeout: timeout || 60000,
+        onload: (res) => resolve(res),
+        onerror: () => reject(new Error('网络错误')),
+        ontimeout: () => reject(new Error('超时')),
+      });
+    });
+  }
+
+  function toU8(buf) {
+    if (!buf) return new Uint8Array(0);
+    if (buf instanceof Uint8Array) return buf;
+    if (buf instanceof ArrayBuffer) return new Uint8Array(buf);
+    try { return new Uint8Array(buf); } catch (e) { return new Uint8Array(0); }
+  }
+
+  function headerNum(headers, name) {
+    const m = new RegExp('(?:^|[\r\n])\\s*' + name + '\\s*:\\s*(\\d+)', 'i').exec(String(headers || ''));
+    return m ? Number(m[1]) : 0;
+  }
+
+  async function segmentsFetch(url, total) {
+    const parts = [];
+    const chunk = Math.ceil(total / UPDATE_SEGMENTS);
+    let got = 0;
+    for (let i = 0; i < UPDATE_SEGMENTS; i++) {
+      const s = i * chunk;
+      const e = Math.min(total - 1, s + chunk - 1);
+      if (s > e) break;
+      const res = await gmBinary(url, { 'Range': 'bytes=' + s + '-' + e }, 90000);
+      const buf = toU8(res.response);
+      if (res.status === 200) return toU8(res.response);   // 服务器不认 Range，直接整份
+      if (res.status !== 206) throw new Error('第' + (i + 1) + '段 HTTP ' + res.status);
+      const want = e - s + 1;
+      if (buf.byteLength !== want) throw new Error('第' + (i + 1) + '段字节数不符 ' + buf.byteLength + '/' + want);
+      parts.push(buf);
+      got += buf.byteLength;
+      if ((i + 1) % 2 === 0 || i === UPDATE_SEGMENTS - 1) {
+        log('更新下载进度：' + Math.round(got / total * 100) + '%', 'info');
+      }
+    }
+    const all = new Uint8Array(total);
+    let off = 0;
+    parts.forEach((p) => { all.set(p, off); off += p.byteLength; });
+    if (off !== total) throw new Error('合并后字节数不符 ' + off + '/' + total);
+    return all;
+  }
+
+  async function fetchScriptFrom(url) {
+    const probe = await gmBinary(url, { 'Range': 'bytes=0-0' }, 25000);
+    if (probe.status === 200) {
+      const t = new TextDecoder('utf-8').decode(toU8(probe.response));
+      if (t.slice(0, 400).indexOf('==UserScript==') < 0) throw new Error('下载内容不是脚本（可能被拦成登录/拦截页）');
+      return t;
+    }
+    if (probe.status !== 206) throw new Error('探测 HTTP ' + probe.status);
+    const cr = /bytes\s+\d+-\d+\/(\d+)/i.exec(String(probe.responseHeaders || ''));
+    const total = cr ? Number(cr[1]) : headerNum(probe.responseHeaders, 'content-length');
+    if (!total) throw new Error('读不到文件大小');
+    let u8all;
+    if (total >= UPDATE_MIN_SEG_BYTES) {
+      u8all = await segmentsFetch(url, total);
+    } else {
+      const res = await gmBinary(url, {}, 90000);
+      u8all = toU8(res.response);
+      if (u8all.byteLength !== total) throw new Error('字节数不符 ' + u8all.byteLength + '/' + total);
+    }
+    const text = new TextDecoder('utf-8').decode(u8all);
+    if (text.slice(0, 400).indexOf('==UserScript==') < 0) throw new Error('下载内容不是脚本（可能被拦成登录/拦截页）');
+    return text;
+  }
+
+  function installUpdateFile(text) {
+    const blob = new Blob([text], { type: 'text/javascript;charset=utf-8' });
+    const burl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = burl;
+    a.download = UPDATE_FILE;
+    a.style.display = 'none';
+    (document.body || document.documentElement).appendChild(a);
+    a.click();
+    setTimeout(() => {
+      try { URL.revokeObjectURL(burl); } catch (e) { /* ignore */ }
+      try { a.remove(); } catch (e) { /* ignore */ }
+    }, 60000);
+  }
+
+  async function downloadUpdate() {
+    if (updateDownloading) return '';
+    const repo = String(CFG.updateRepo || '').trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '');
+    if (!repo) { log('下载更新：没填更新仓库（设置页「更新仓库」）', 'warn'); return ''; }
+    updateDownloading = true;
+    const base = 'https://raw.githubusercontent.com/' + repo + '/main/' + encodeURIComponent(UPDATE_FILE);
+    const urls = updateMirrorUrls(base);
+    let lastErr = null;
+    try {
+      for (const u of urls) {
+        const label = u === base ? 'GitHub 直连' : ((u.split('/')[2] || '镜像'));
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            log('更新下载：' + label + '（第 ' + attempt + ' 次）', 'info');
+            const text = await fetchScriptFrom(u);
+            const m = /^\/\/\s*@version\s+([\d.]+)/m.exec(text.slice(0, 4000));
+            const rv = m ? m[1] : '';
+            if (!rv) throw new Error('内容里没有 @version');
+            if (cmpVer(rv, FALLBACK_VERSION) < 0) throw new Error('拿到的是旧版 v' + rv);
+            log('更新下载完成：v' + rv + '（' + Math.round(text.length / 1024) + ' KB），已存进「下载」目录；' +
+              '篡改猴弹安装页就点『安装』，没弹就把文件拖进浏览器', 'ok');
+            installUpdateFile(text);
+            return rv;
+          } catch (e) {
+            lastErr = e;
+            log('该地址失败：' + (e && e.message || e) + ' → 换下一个', 'warn');
+          }
+        }
+      }
+    } finally {
+      updateDownloading = false;
+    }
+    throw lastErr || new Error('所有地址都失败');
+  }
+
   function verArr(v) {
     return String(v || '').split('.').map((x) => parseInt(x, 10) || 0);
   }
@@ -5851,7 +6002,7 @@
       const remoteVer = m ? m[1] : '';
       const cur = FALLBACK_VERSION;
       if (remoteVer && cmpVer(remoteVer, cur) > 0) {
-        log('发现新版本 v' + remoteVer + '（当前 v' + cur + '）：在篡改猴里打开本脚本→更新，或喊 AI 把新版文件装上', 'warn');
+        log('发现新版本 v' + remoteVer + '（当前 v' + cur + '）：点下面「下载并安装更新」（直连+镜像+8 段并发），或喊 AI 把新版文件装上', 'warn');
       } else if (manual) {
         log('已是最新：当前 v' + cur + (remoteVer ? '，仓库里 v' + remoteVer : '，仓库里没读到版本号'), 'ok');
       }
@@ -6208,6 +6359,7 @@ details.grp[open] > summary:after { content:'▾'; }
       ${GROUPS.map(groupHTML).join('')}
       <div class="grpbody" style="padding-top:0">
         <button type="button" class="btn ghost" data-act="check-update">检查脚本更新</button>
+        <button type="button" class="btn ghost" data-act="download-update" style="margin-top:8px">下载并安装更新（直连+镜像+分段）</button>
         <button type="button" class="btn ghost" data-act="font-atlas" style="margin-top:8px">导出字形对照图（补字体表用）</button>
       </div>
       <div class="tip">Key、模型与配置只存在本机篡改猴存储；同一平台的 Key 只需填写一次，A/B/C 与校验都从保险库读取。测试请求只发一句 ping，不会改动任何答题配置。</div>`;
@@ -6297,6 +6449,21 @@ details.grp[open] > summary:after { content:'▾'; }
         } finally {
           btn.disabled = false;
           btn.textContent = oldText;
+        }
+        return;
+      }
+
+      if (act === 'download-update') {
+        btn.disabled = true;
+        const oldText = btn.textContent;
+        btn.textContent = '下载中…（看日志）';
+        try {
+          const v = await downloadUpdate();
+          if (v) btn.textContent = '已下载 v' + v;
+        } catch (err) {
+          log('更新下载失败：' + (err && err.message || err), 'error');
+        } finally {
+          setTimeout(() => { btn.disabled = false; btn.textContent = oldText; }, 2500);
         }
         return;
       }
