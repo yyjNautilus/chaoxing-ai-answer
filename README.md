@@ -3,28 +3,42 @@
 超星学习通（chaoxing / edu.cn 等）网页上的**只答题**油猴脚本：看到题目就答 → 答完提交 → 题目页还有「下一页」就先翻页继续答，最后一页才提交。
 可以与 OCS 网课助手并存：视频与章节翻页交给 OCS，题目页内翻页与提交交给本脚本。
 
-> 本仓库已**公开**，可以直接下载 raw 安装；自备模型 API Key（脚本只把题干发给你自己填的接口，不经过任何中间服务器）。
+> 本仓库已**公开**，多条地址可直接安装；自备模型 API Key（脚本只把题干发给你自己填的接口，不经过任何中间服务器）。
 
 ## 当前版本
 
 | 项 | 值 |
 |---|---|
-| 版本 | **1.4.0** |
+| 版本 | **1.4.5** |
 | 文件 | `学习通答题-精简版.user.js` |
-| 规模 | 6260 行 / 约 1.4 MB（内嵌 20902 条字形指纹，不联网拉字体表） |
-| 自测 | `node --check` 通过；`_build/smoke_test.js` 14 个 jsdom 用例全 PASS |
+| 规模 | 6788 行 / 约 1.37 MB（内嵌 20902 条字形指纹，不联网拉字体表） |
+| 自测 | `node --check` 通过；分发地址实测：jsDelivr / ghproxy.net / raw 均返回 1.4.5（gh-proxy.com 有 CDN 缓存，可能短暂滞后） |
 
-## 一键安装
+## 一键安装（三条地址，任选一条，装到的都是同一份 1.4.5）
 
-浏览器装好 Tampermonkey / 篡改猴后，直接点这个链接（raw，公开仓库免登录）：
+**① 主推 · jsDelivr（公共 CDN，国内实测 1.4 MB 约 0.7 秒，最省事）**
+
+```
+https://cdn.jsdelivr.net/gh/yyjNautilus/chaoxing-ai-answer@main/%E5%AD%A6%E4%B9%A0%E9%80%9A%E7%AD%94%E9%A2%98-%E7%B2%BE%E7%AE%80%E7%89%88.user.js
+```
+
+**② 备用 · ghproxy.net（GitHub 加速，支持 Range 分段）**
+
+```
+https://ghproxy.net/https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/%E5%AD%A6%E4%B9%A0%E9%80%9A%E7%AD%94%E9%A2%98-%E7%B2%BE%E7%AE%80%E7%89%88.user.js
+```
+
+**③ 备用 · GitHub 直连 raw（境外网络最快）**
 
 ```
 https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/%E5%AD%A6%E4%B9%A0%E9%80%9A%E7%AD%94%E9%A2%98-%E7%B2%BE%E7%AE%80%E7%89%88.user.js
 ```
 
-（文件名是中文，链接里那串 `%E5%AD%A6...` 就是 `学习通答题-精简版.user.js` 的百分号编码；直接点上面这行即可，别手动改编码，改错一个字节就 404。）
+（文件名是中文，那串 `%E5%AD%A6...` 就是 `学习通答题-精简版.user.js` 的百分号编码；整行复制，别手动改编码，错一个字节就 404。）
 
-脚本头部已带 `@updateURL` / `@downloadURL` 指向上面这个地址，所以**从 raw 链接装的那份会自动跟版本**（v1.3.4 起）。手动装的（复制粘贴）不会自动更新，可在面板里点「检查更新」。
+打开后篡改猴会显示脚本安装页（能看到版本号与代码预览），点「安装」即可。三条都打不开时，把 `.user.js` 文件发给别人、**拖进浏览器窗口**，篡改猴同样弹安装页。
+
+> `@updateURL` / `@downloadURL` 仍指向 ③ 号 raw 地址；但脚本 **v1.4.5 起自己带下载器**，不依赖篡改猴那套更新，见下面「更新」。
 
 > v1.4.0 起设置第二页改版：通道简化为单/双/三模式，API Key 按平台独立保存并以掩码显示，每个通道有独立「测试」按钮。升级后旧 Key 与多通道开关会自动迁移，不用重填。
 
@@ -42,8 +56,26 @@ https://raw.githubusercontent.com/yyjNautilus/chaoxing-ai-answer/main/%E5%AD%A6%
   - Key 按平台存进本机保险库（`keyVault`），同一平台只填一次，切换平台输入框在「空（未保存）/ 掩码 `sk-****后4位`（已保存）」之间切换，不会串显或被空值覆盖；留空表示不修改，「清除」才删除；
   - 每张通道卡片有独立**测试**按钮，只测当前平台/模型/Key，并区分 Key 无效、模型或地址错误、余额不足、限流、网络异常等；错误文案会抹掉完整 Key；
   - 设置按折叠分组组织，高级项默认收起。
-- **更新检查（v1.3.2）**：启动一天一次问本仓库有没有新版；公开库不需要令牌，私有库才要填只读令牌 `contents:read`。也可点「检查更新」手动查。
+- **更新检查（v1.4.5 改）**：启动后一天一次问「有没有新版」。**不再依赖 `api.github.com`**（国内常被 RST），改为按镜像读文件头 4KB 直接解析 `@version`，拿不到才回退 GitHub API；公开库不需要令牌。也可在面板点「检查脚本更新」手动查。
 - **与 OCS 协调**：页面 window 变量 `__CX_ANS_ONLY_BOOTED__`、DOM 属性 `data-cxa-booted`、状态 `data-cxa-state`（answering / answered / submitted / blocked / noquestions），配合协调版 OCS 的「把答题交给外部脚本」开关使用。
+
+## 更新（v1.4.4 起内置下载器，v1.4.5 起多镜像）
+
+面板 →「更新与维护」有两个按钮：
+
+- **检查脚本更新**：按镜像读文件头拿 `@version` 比对（raw → ghproxy.net → gh-proxy.com → jsDelivr，取到第一个能用的）
+- **下载并安装更新（直连+镜像+分段）**：真的下载新版本
+
+下载器策略（照搬自本机另一套「校园网自动连接助手」的实现）：
+
+1. 直连 GitHub → 失败按 `ghproxy.net` → `gh-proxy.com` → `jsDelivr` 依次兜底，每个地址重试一次
+2. 文件 ≥1 MB 走 **8 段 Range 并发**，服务器不认 Range 就自动回退单连接
+3. 下完校验**字节总数 + `==UserScript==` 头 + `@version`**，不符丢弃重下
+4. 校验通过后把新版 `.user.js` 存进浏览器「下载」目录，篡改猴随即弹安装页 → 点「安装」完成
+
+> 最后那一步「安装」必须手点：浏览器不允许用户脚本静默替换自己。这是所有 userscript 的共同限制。
+
+2026-12-30 实测（本机网络）：`jsDelivr` 整份 1.37 MB 0.7 s；`ghproxy.net` 206 支持分段、探测 2.4 s；`gh-proxy.com` 有 CDN 缓存（可能暂给旧版）；直连 raw 11 s 且分段会 `Connection reset`。
 
 ## 安装（手动方式）
 
@@ -79,20 +111,38 @@ frag0..frag5 + 1.0.16 代码区间  →  font_v127_patch  →  panel_v128_patch
   →  update_module_patch（更新检查）  →  bailian_models_patch（百炼候选）
   →  deepseek_models_patch（DeepSeek 官方模型名 + 思考模式）  →  public_repo_patch（raw 更新地址）
   →  ui_v140_patch（通道三模式 + Key 保险库 + 独立测试 + 折叠设置页）
+  →  wait_ready_patch（v1.4.3：iframe 深层题目「等题目就绪」）
+  →  update_downloader_patch（v1.4.4：内置更新下载器，多镜像 + 8 段 Range）
+  →  public_channel_patch（v1.4.5：镜像版本探测 + jsDelivr 兜底）
 ```
+
+（`wait_ready_patch` / `update_downloader_patch` / `public_channel_patch` 也可以对成品单独跑，脚本自带锚点唯一性校验与改前备份。）
 
 ## 目录
 
 ```
 学习通答题-精简版.user.js      成品（装进篡改猴的就是它）
 学习通答题-精简版_说明.md      详细变更与排错记录（按时间追加）
+安装与更新说明.md              可直接转发给别人的安装/更新说明（三条地址 + 验证步骤）
 _build/                        构建与自测脚本、字形表 table.json、片段 frag*.js、各 patch
+                              探路：dl_probe.mjs（下载链路）/ mirror_probe.mjs（镜像可用性）/ jsd_check.mjs（jsDelivr）
+                              运维：check_remote.py（远端版本核对）/ scan_secrets.py（提交前密钥扫描）
 老版/20261118_1627_源1.0.16_篡改猴脚本_改前备份.txt   构建所需的原始底稿
 ```
+
+## 更新日志
+
+| 版本 | 要点 |
+|---|---|
+| 1.4.5 | 版本探测改走镜像读文件头（不再依赖 `api.github.com`）；下载兜底加 jsDelivr；`updateMirrorUrls` 支持 `jsDelivr` 的 `gh/<repo>@main/<file>` 形式 |
+| 1.4.4 | **内置更新下载器**：直连 + 镜像兜底、≥1 MB 8 段 Range 并发、下载后校验字节数/脚本头/版本；面板新增「下载并安装更新」 |
+| 1.4.3 | iframe 深层题目「等题目就绪」：读到 0 题时轮询等待（强制 20 s / 自动 8 s），按钮触发后 1.2 s、3.2 s 各补发一次指令，修掉时序竞态导致的「本页识别到 0 题」 |
+| 1.4.1 / 1.4.2 | 字体等待与密文不硬答（详见 `学习通答题-精简版_说明.md`） |
 
 ## 限制
 
 - 只负责答题，不碰视频播放、文档滚动、章节任务点与自动下一节（那些交给 OCS）。
+- 装完/更新完必须**刷新一次学习通页面**，面板才会跑新代码；确认版本看面板日志里打印的 `v1.4.5`，或篡改猴管理面板里该脚本的版本号。
 - 双模型校验命中前提是「校验模型与主模型不同」；跨平台互查要用「多通道」。
 - DeepSeek 官方 `deepseek-v4-pro` 现在与 `deepseek-flash` 走同一个底层模型，拿它当校验模型等于自问自答。
 - Key 保险库按平台 id 存储：同一平台在 A/B/C 共用一个 Key；需要同平台多 Key 时，可在某一路选不同的中转条目。
