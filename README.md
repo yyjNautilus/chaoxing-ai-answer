@@ -5,14 +5,17 @@
 
 > 本仓库已**公开**，多条地址可直接安装；自备模型 API Key（脚本只把题干发给你自己填的接口，不经过任何中间服务器）。
 
+作者：**yyjNautilus** ｜ 许可：**MIT**（见 `LICENSE`）｜ 主页 / 反馈：`https://github.com/yyjNautilus/chaoxing-ai-answer`
+
 ## 当前版本
 
 | 项 | 值 |
 |---|---|
-| 版本 | **1.4.5** |
+| 版本 | **1.4.6** |
 | 文件 | `学习通答题-精简版.user.js` |
+| 作者 | yyjNautilus |
 | 规模 | 6788 行 / 约 1.37 MB（内嵌 20902 条字形指纹，不联网拉字体表） |
-| 自测 | `node --check` 通过；分发地址实测：jsDelivr / ghproxy.net / raw 均返回 1.4.5（gh-proxy.com 有 CDN 缓存，可能短暂滞后） |
+| 自测 | `node --check` 通过；分发地址实测：jsDelivr / ghproxy.net / raw 均返回最新版（gh-proxy.com 有 CDN 缓存，可能短暂滞后） |
 
 ## 一键安装（三条地址，任选一条，装到的都是同一份 1.4.5）
 
@@ -114,6 +117,7 @@ frag0..frag5 + 1.0.16 代码区间  →  font_v127_patch  →  panel_v128_patch
   →  wait_ready_patch（v1.4.3：iframe 深层题目「等题目就绪」）
   →  update_downloader_patch（v1.4.4：内置更新下载器，多镜像 + 8 段 Range）
   →  public_channel_patch（v1.4.5：镜像版本探测 + jsDelivr 兜底）
+  →  author_patch（v1.4.6：署名改 yyjNautilus、补 homepage/support、License）
 ```
 
 （`wait_ready_patch` / `update_downloader_patch` / `public_channel_patch` 也可以对成品单独跑，脚本自带锚点唯一性校验与改前备份。）
@@ -124,6 +128,7 @@ frag0..frag5 + 1.0.16 代码区间  →  font_v127_patch  →  panel_v128_patch
 学习通答题-精简版.user.js      成品（装进篡改猴的就是它）
 学习通答题-精简版_说明.md      详细变更与排错记录（按时间追加）
 安装与更新说明.md              可直接转发给别人的安装/更新说明（三条地址 + 验证步骤）
+LICENSE                        MIT 许可（Copyright (c) 2026 yyjNautilus）
 _build/                        构建与自测脚本、字形表 table.json、片段 frag*.js、各 patch
                               探路：dl_probe.mjs（下载链路）/ mirror_probe.mjs（镜像可用性）/ jsd_check.mjs（jsDelivr）
                               运维：check_remote.py（远端版本核对）/ scan_secrets.py（提交前密钥扫描）
@@ -134,6 +139,7 @@ _build/                        构建与自测脚本、字形表 table.json、�
 
 | 版本 | 要点 |
 |---|---|
+| 1.4.6 | 署名改为 yyjNautilus（`@author` / `@copyright`），补 `@homepageURL` / `@supportURL`；仓库加 `LICENSE`（MIT）。`@namespace` 故意保持不变，避免篡改猴把新版当成另一个脚本 |
 | 1.4.5 | 版本探测改走镜像读文件头（不再依赖 `api.github.com`）；下载兜底加 jsDelivr；`updateMirrorUrls` 支持 `jsDelivr` 的 `gh/<repo>@main/<file>` 形式 |
 | 1.4.4 | **内置更新下载器**：直连 + 镜像兜底、≥1 MB 8 段 Range 并发、下载后校验字节数/脚本头/版本；面板新增「下载并安装更新」 |
 | 1.4.3 | iframe 深层题目「等题目就绪」：读到 0 题时轮询等待（强制 20 s / 自动 8 s），按钮触发后 1.2 s、3.2 s 各补发一次指令，修掉时序竞态导致的「本页识别到 0 题」 |

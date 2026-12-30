@@ -1,10 +1,13 @@
 // ==UserScript==
 // @name         🎓 学习通 AI 答题 · 精简版（只答题）
 // @namespace    https://lcs.local/cx-ans-only
-// @version      1.4.5
+// @version      1.4.6
 // @description  支持多家 OpenAI 兼容平台：DeepSeek / 通义千问（百炼）/ Kimi / 智谱 GLM / 豆包方舟 / 混元 / 千帆 / MiniMax / 硅基流动 / OpenAI / OpenRouter / Groq / 自定义中转，模型名可手填。只保留答题：看到题目就答 → 答完提交 → 题目页还有「下一页」就先翻页继续答，最后一页才提交。答题策略与原版一致（DeepSeek 双模型校验、置信度阈值、拟人节奏、字体解密、本地答案缓存）。已移除视频播放、视频弹题、章节任务点、自动下一节、文档滚动、多任务点队列、跳过清单等全部非答题功能；可与 OCS 网课助手并存：视频与章节翻页交给它，题目页内翻页与提交交给本脚本。
-// @author       Little Code Sauce
+// @author       yyjNautilus
+// @copyright    2026 yyjNautilus
 // @license      MIT
+// @homepageURL  https://github.com/yyjNautilus/chaoxing-ai-answer
+// @supportURL   https://github.com/yyjNautilus/chaoxing-ai-answer/issues
 // @match        *://*.chaoxing.com/*
 // @match        *://*.edu.cn/*
 // @match        *://*.nbdlib.cn/*
@@ -45,7 +48,7 @@
    * 0. 基础工具
    * ==================================================================== */
   // 版本号单一来源：优先用篡改猴元数据里的 @version，取不到才用兜底常量
-  const FALLBACK_VERSION = '1.4.5';  // v1.4.2 密文不硬答（含 v1.4.1 字体等待）
+  const FALLBACK_VERSION = '1.4.6';  // v1.4.2 密文不硬答（含 v1.4.1 字体等待）
   const VERSION = (() => {
     try {
       if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
